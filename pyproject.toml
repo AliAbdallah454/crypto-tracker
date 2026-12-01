@@ -7,7 +7,10 @@ authors = [
     { name = "AliAbdallah454", email = "alikhaledabdallah454@gmail.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "confluent-kafka>=2.16.2",
+    "websockets>=17.4",
+]
 
 [project.scripts]
 crypto-tracker = "crypto_tracker:main"
