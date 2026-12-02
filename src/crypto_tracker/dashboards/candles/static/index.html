@@ -1,0 +1,507 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crypto Tracker</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+  :root {
+    --page: #0d0d0d;
+    --surface: #151617;
+    --surface-2: #1c1d1f;
+    --line: #26272a;
+    --text: #f0efec;
+    --text-2: #a3a29b;
+    --muted: #6f6e69;
+    /* Up/down pair validated for colour-vision deficiency on the dark surface;
+       direction is also always shown with ▲/▼ so colour never carries it alone. */
+    --up: #26a69a;
+    --down: #ef5350;
+    --up-bg: rgba(38, 166, 154, 0.16);
+    --down-bg: rgba(239, 83, 80, 0.16);
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--page);
+    color: var(--text);
+    font: 14px/1.4 Inter, system-ui, -apple-system, sans-serif;
+    display: flex;
+    flex-direction: column;
+  }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .up { color: var(--up); }
+  .down { color: var(--down); }
+
+  header {
+    display: flex; align-items: center; gap: 16px;
+    padding: 12px 20px; border-bottom: 1px solid var(--line);
+  }
+  .brand { font-weight: 700; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
+  .brand .logo {
+    width: 22px; height: 22px; border-radius: 6px;
+    background: linear-gradient(135deg, var(--up), #3987e5 60%, var(--down));
+  }
+  .brand small { color: var(--muted); font-weight: 500; }
+  .spacer { flex: 1; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px; background: var(--surface-2);
+    color: var(--text-2); font-size: 12px; font-weight: 500;
+  }
+  .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .pill.live .dot { background: var(--up); box-shadow: 0 0 0 0 var(--up); animation: pulse 1.6s infinite; }
+  .pill.down .dot { background: var(--down); }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(38,166,154,.6); }
+    70% { box-shadow: 0 0 0 7px rgba(38,166,154,0); }
+    100% { box-shadow: 0 0 0 0 rgba(38,166,154,0); }
+  }
+  #clock { color: var(--muted); font-size: 12px; }
+
+  .layout { flex: 1; display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
+
+  /* --- symbol list --- */
+  aside { border-right: 1px solid var(--line); overflow-y: auto; padding: 0 8px 8px; }
+  .search { position: sticky; top: 0; z-index: 1; background: var(--page); padding: 10px 0 8px; display: flex; align-items: center; gap: 8px; }
+  .search input {
+    flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+    color: var(--text); font: inherit; padding: 8px 10px; outline: none;
+  }
+  .search input:focus { border-color: #3a3b3f; }
+  .search small { color: var(--muted); font-size: 11px; white-space: nowrap; }
+  .row.hidden { display: none; }
+  .row {
+    display: grid; grid-template-columns: 1fr 72px; grid-template-rows: auto auto;
+    gap: 2px 10px; align-items: center;
+    padding: 10px 12px; border-radius: 10px; cursor: pointer;
+    border: 1px solid transparent; transition: background .15s;
+  }
+  .row:hover { background: var(--surface); }
+  .row.active { background: var(--surface-2); border-color: var(--line); }
+  .row .sym { font-weight: 600; }
+  .row .sym small { color: var(--muted); font-weight: 500; }
+  .row .price { justify-self: start; font-size: 13px; border-radius: 4px; padding: 0 3px; margin-left: -3px; transition: background .5s; }
+  .row .chg { font-size: 12px; justify-self: end; }
+  .row canvas { grid-row: 1 / span 2; grid-column: 2; width: 72px; height: 30px; }
+  .row .left { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .row .meta { display: flex; justify-content: space-between; gap: 8px; }
+  .flash-up { background: var(--up-bg) !important; }
+  .flash-down { background: var(--down-bg) !important; }
+
+  /* --- main panel --- */
+  main { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 16px 20px; gap: 14px; overflow-y: auto; }
+  .hero { display: flex; align-items: flex-end; gap: 18px; flex-wrap: wrap; }
+  .hero h1 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text-2); }
+  .hero h1 b { color: var(--text); font-size: 22px; letter-spacing: -0.01em; }
+  .hero .big { font-size: 34px; font-weight: 600; letter-spacing: -0.02em; line-height: 1; padding: 2px 6px; margin-left: -6px; border-radius: 6px; transition: background .5s; }
+  .hero .delta { font-size: 14px; font-weight: 500; padding-bottom: 4px; }
+  .stats { display: flex; gap: 8px; flex-wrap: wrap; }
+  .stat { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-width: 92px; }
+  .stat label { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  .stat span { font-size: 13px; }
+  .stat.hovering { border-color: #3a3b3f; }
+  #stat-title { font-size: 11px; color: var(--muted); align-self: center; margin-left: 4px; }
+
+  .chart-card { position: relative; flex: 1; min-height: 340px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  #chart { position: absolute; inset: 0; }
+  .empty {
+    position: absolute; inset: 0; display: none; place-items: center; text-align: center;
+    color: var(--text-2); padding: 24px; z-index: 2; background: var(--surface);
+  }
+  .empty.show { display: grid; }
+  .empty code { font-family: var(--mono); background: var(--surface-2); padding: 2px 6px; border-radius: 4px; color: var(--text); }
+
+  .table-card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; }
+  .table-card h2 { margin: 0; padding: 12px 14px 4px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: right; font-weight: 500; color: var(--muted); padding: 8px 14px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+  td { text-align: right; padding: 7px 14px; border-top: 1px solid var(--line); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  .badge { font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: 999px; background: var(--surface-2); color: var(--text-2); border: 1px solid var(--line); }
+
+  @media (max-width: 860px) {
+    .layout { grid-template-columns: 1fr; }
+    aside { border-right: 0; border-bottom: 1px solid var(--line); display: flex; overflow-x: auto; overflow-y: hidden; gap: 4px; }
+    .row { min-width: 210px; }
+    main { padding: 16px; }
+    .hero .big { font-size: 28px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><div class="logo"></div>Crypto Tracker <small>· 1m candles from Kafka</small></div>
+  <div class="spacer"></div>
+  <span id="clock" class="num"></span>
+  <span id="conn" class="pill"><span class="dot"></span><span id="conn-text">Connecting…</span></span>
+</header>
+
+<div class="layout">
+  <aside>
+    <div class="search"><input id="search" type="search" placeholder="Search coins…" autocomplete="off"><small id="count"></small></div>
+    <div id="list"></div>
+  </aside>
+  <main>
+    <div class="hero">
+      <h1><b id="h-sym">—</b> / USDT</h1>
+      <div id="h-price" class="big num">—</div>
+      <div id="h-delta" class="delta num"></div>
+    </div>
+    <div class="stats">
+      <div class="stat"><label>Open</label><span id="s-o" class="num">—</span></div>
+      <div class="stat"><label>High</label><span id="s-h" class="num">—</span></div>
+      <div class="stat"><label>Low</label><span id="s-l" class="num">—</span></div>
+      <div class="stat"><label>Close</label><span id="s-c" class="num">—</span></div>
+      <div class="stat"><label>Volume</label><span id="s-v" class="num">—</span></div>
+      <div class="stat"><label>Trades</label><span id="s-t" class="num">—</span></div>
+      <span id="stat-title">current minute</span>
+    </div>
+    <div class="chart-card">
+      <div id="chart"></div>
+      <div id="empty" class="empty"><div>
+        <p>No candles for this coin yet.</p>
+        <p>Candles appear once a minute closes. Make sure the producer and<br>
+        <code>uv run python -m crypto_tracker.processing.candle_group</code> are running.</p>
+      </div></div>
+    </div>
+    <div class="table-card">
+      <h2>Latest closed candles</h2>
+      <table>
+        <thead><tr><th>Time</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Volume</th><th>Trades</th><th>Built by</th></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+  </main>
+</div>
+
+<script>
+const UP = "#26a69a", DOWN = "#ef5350";
+let ranking = [];     // symbols by 24h volume, from the server
+
+const candles = {};   // symbol -> closed candles, sorted by open_time
+const live = {};      // symbol -> {price, side, time, forming}
+let selected = "BTCUSDT";
+try { selected = localStorage.getItem("selected") || selected; } catch {}
+let lastBarTime = null;
+let hovering = false;
+
+// ---------- formatting ----------
+// Significant decimals of a price string; Binance pads with zeros ("60835.08000000" -> 2).
+const decimals = s => {
+  const t = String(s).includes(".") ? String(s).replace(/0+$/, "") : String(s);
+  const i = t.indexOf(".");
+  return i < 0 ? 0 : t.length - i - 1;
+};
+function precisionFor(sym) {
+  const xs = [];
+  const c = candles[sym]?.at(-1);
+  if (c) xs.push(c.open, c.high, c.low, c.close);
+  if (live[sym]) xs.push(live[sym].price);
+  return Math.min(10, Math.max(2, ...xs.map(decimals)));
+}
+function fmtPrice(v, sym) {
+  if (v == null) return "—";
+  return Number(v).toLocaleString("en-US", { minimumFractionDigits: precisionFor(sym), maximumFractionDigits: precisionFor(sym) });
+}
+function fmtVol(v) {
+  const n = Number(v);
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + "B";
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + "M";
+  if (n >= 1e3) return (n / 1e3).toFixed(2) + "K";
+  return n.toLocaleString("en-US", { maximumFractionDigits: 4 });
+}
+const fmtTime = ms => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const base = sym => sym.replace(/USDT$/, "");
+
+function lastPrice(sym) {
+  return live[sym]?.price ?? candles[sym]?.at(-1)?.close;
+}
+// Change over the last hour: current price vs. the open of the candle ~60 minutes ago.
+function hourChange(sym) {
+  const cs = candles[sym];
+  const p = lastPrice(sym);
+  if (!cs?.length || p == null) return null;
+  const cutoff = Date.now() - 3600_000;
+  const ref = cs.find(c => c.open_time >= cutoff) ?? cs[0];
+  return (Number(p) - Number(ref.open)) / Number(ref.open) * 100;
+}
+function deltaHtml(chg) {
+  if (chg == null) return '<span style="color:var(--muted)">—</span>';
+  const cls = chg >= 0 ? "up" : "down";
+  return `<span class="${cls}">${chg >= 0 ? "▲" : "▼"} ${Math.abs(chg).toFixed(2)}%</span>`;
+}
+
+// ---------- symbol list ----------
+const list = document.getElementById("list");
+const search = document.getElementById("search");
+const rows = {};
+let layoutDirty = true;
+// Only coins we actually have data for, in volume order; unranked ones go last, alphabetically.
+function symbols() {
+  const have = new Set([...Object.keys(candles), ...Object.keys(live)]);
+  const ranked = ranking.filter(s => have.has(s));
+  const extra = [...have].filter(s => !ranking.includes(s)).sort();
+  return [...ranked, ...extra];
+}
+function ensureRow(sym) {
+  if (rows[sym]) return rows[sym];
+  layoutDirty = true;
+  const el = document.createElement("div");
+  el.className = "row";
+  el.innerHTML = `
+    <div class="left">
+      <div class="meta"><span class="sym">${base(sym)}<small> /USDT</small></span><span class="chg num"></span></div>
+      <div class="meta"><span class="price num">—</span><span class="chg-label" style="font-size:11px;color:var(--muted)">1h</span></div>
+    </div>
+    <canvas width="144" height="60"></canvas>`;
+  el.onclick = () => select(sym);
+  rows[sym] = { el, price: el.querySelector(".price"), chg: el.querySelector(".chg"), canvas: el.querySelector("canvas"), prev: null };
+  return rows[sym];
+}
+function layoutRows() {
+  const syms = symbols();
+  syms.forEach(ensureRow);
+  if (layoutDirty) {
+    for (const s of syms) list.appendChild(rows[s].el);
+    layoutDirty = false;
+  }
+  const q = search.value.trim().toUpperCase();
+  let shown = 0;
+  for (const [s, r] of Object.entries(rows)) {
+    const match = !q || base(s).includes(q);
+    r.el.classList.toggle("hidden", !match);
+    r.el.classList.toggle("active", s === selected);
+    shown += match;
+  }
+  document.getElementById("count").textContent = q ? `${shown} / ${syms.length}` : `${syms.length} coins`;
+}
+search.addEventListener("input", layoutRows);
+search.addEventListener("keydown", e => {
+  if (e.key !== "Enter") return;
+  const first = symbols().find(s => !rows[s].el.classList.contains("hidden"));
+  if (first) select(first);
+});
+function flash(el, up) {
+  el.classList.remove("flash-up", "flash-down");
+  void el.offsetWidth; // restart the transition
+  el.classList.add(up ? "flash-up" : "flash-down");
+  setTimeout(() => el.classList.remove("flash-up", "flash-down"), 350);
+}
+function updateRow(sym) {
+  const r = ensureRow(sym);
+  const p = lastPrice(sym);
+  if (p != null) {
+    if (r.prev != null && Number(p) !== Number(r.prev)) flash(r.price, Number(p) > Number(r.prev));
+    r.prev = p;
+    r.price.textContent = fmtPrice(p, sym);
+  }
+  r.chg.innerHTML = deltaHtml(hourChange(sym));
+  drawSpark(sym);
+}
+function drawSpark(sym) {
+  const { canvas } = rows[sym];
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  const pts = (candles[sym] ?? []).slice(-60).map(c => Number(c.close));
+  if (live[sym]) pts.push(Number(live[sym].price));
+  if (pts.length < 2) return;
+  const min = Math.min(...pts), max = Math.max(...pts), pad = 6;
+  const x = i => pad + i * (w - 2 * pad) / (pts.length - 1);
+  const y = v => max === min ? h / 2 : h - pad - (v - min) / (max - min) * (h - 2 * pad);
+  const color = pts.at(-1) >= pts[0] ? UP : DOWN;
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, color + "40"); grad.addColorStop(1, color + "00");
+  ctx.beginPath();
+  pts.forEach((v, i) => i ? ctx.lineTo(x(i), y(v)) : ctx.moveTo(x(i), y(v)));
+  ctx.lineTo(x(pts.length - 1), h); ctx.lineTo(x(0), h); ctx.closePath();
+  ctx.fillStyle = grad; ctx.fill();
+  ctx.beginPath();
+  pts.forEach((v, i) => i ? ctx.lineTo(x(i), y(v)) : ctx.moveTo(x(i), y(v)));
+  ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.lineJoin = "round"; ctx.stroke();
+  ctx.beginPath(); ctx.arc(x(pts.length - 1), y(pts.at(-1)), 4.5, 0, Math.PI * 2);
+  ctx.fillStyle = color; ctx.fill();
+}
+
+// ---------- chart ----------
+const chart = LightweightCharts.createChart(document.getElementById("chart"), {
+  autoSize: true,
+  layout: { background: { type: "solid", color: "#151617" }, textColor: "#8a8984", fontFamily: "Inter, system-ui, sans-serif", fontSize: 11 },
+  grid: { vertLines: { color: "#1d1e21" }, horzLines: { color: "#1d1e21" } },
+  rightPriceScale: { borderVisible: false },
+  timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 4,
+               tickMarkFormatter: t => fmtTime(t * 1000) },
+  localization: { timeFormatter: t => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) },
+  crosshair: { mode: LightweightCharts.CrosshairMode.Normal,
+               vertLine: { color: "#4a4b50", labelBackgroundColor: "#2a2b2f" },
+               horzLine: { color: "#4a4b50", labelBackgroundColor: "#2a2b2f" } },
+});
+const candleSeries = chart.addCandlestickSeries({
+  upColor: UP, downColor: DOWN, wickUpColor: UP, wickDownColor: DOWN, borderVisible: false,
+});
+candleSeries.priceScale().applyOptions({ scaleMargins: { top: 0.08, bottom: 0.24 } });
+const volSeries = chart.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false });
+chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+
+const toBar = c => ({ time: c.open_time / 1000, open: +c.open, high: +c.high, low: +c.low, close: +c.close });
+const toVol = c => ({ time: c.open_time / 1000, value: +c.volume, color: (+c.close >= +c.open ? UP : DOWN) + "66" });
+
+function barsFor(sym) {
+  const cs = [...(candles[sym] ?? [])];
+  const f = live[sym]?.forming;
+  if (f && (!cs.length || f.open_time > cs.at(-1).open_time)) cs.push(f);
+  return cs;
+}
+function renderChart(fit) {
+  const cs = barsFor(selected);
+  const p = precisionFor(selected);
+  candleSeries.applyOptions({ priceFormat: { type: "price", precision: p, minMove: 10 ** -p } });
+  candleSeries.setData(cs.map(toBar));
+  volSeries.setData(cs.map(toVol));
+  lastBarTime = cs.length ? cs.at(-1).open_time : null;
+  document.getElementById("empty").classList.toggle("show", !cs.length);
+  if (fit) {
+    const n = cs.length;
+    if (n > 120) chart.timeScale().setVisibleLogicalRange({ from: n - 120, to: n + 4 });
+    else chart.timeScale().fitContent();
+  }
+}
+function updateForming(sym) {
+  if (sym !== selected) return;
+  const f = live[sym]?.forming;
+  if (!f) return;
+  if (lastBarTime != null && f.open_time < lastBarTime) return;
+  if (lastBarTime == null) return renderChart(true);
+  candleSeries.update(toBar(f));
+  volSeries.update(toVol(f));
+  lastBarTime = f.open_time;
+}
+
+// ---------- header stats ----------
+function setStats(c, label) {
+  const sym = selected;
+  const set = (id, v) => document.getElementById(id).textContent = v;
+  set("s-o", c ? fmtPrice(c.open, sym) : "—");
+  set("s-h", c ? fmtPrice(c.high, sym) : "—");
+  set("s-l", c ? fmtPrice(c.low, sym) : "—");
+  set("s-c", c ? fmtPrice(c.close, sym) : "—");
+  set("s-v", c ? fmtVol(c.volume) : "—");
+  set("s-t", c?.trades != null ? Number(c.trades).toLocaleString() : "—");
+  document.getElementById("stat-title").textContent = label;
+  document.querySelectorAll(".stat").forEach(el => el.classList.toggle("hovering", hovering));
+}
+let heroPrev = null;
+function renderHero() {
+  const sym = selected;
+  const p = lastPrice(sym);
+  const el = document.getElementById("h-price");
+  if (p != null && heroPrev != null && Number(p) !== Number(heroPrev)) flash(el, Number(p) > Number(heroPrev));
+  heroPrev = p;
+  document.getElementById("h-sym").textContent = base(sym);
+  el.textContent = fmtPrice(p, sym);
+  document.getElementById("h-delta").innerHTML = deltaHtml(hourChange(sym)) + ' <span style="color:var(--muted)">1h</span>';
+  document.title = p != null ? `${fmtPrice(p, sym)} · ${base(sym)} · Crypto Tracker` : "Crypto Tracker";
+  if (!hovering) {
+    const f = live[sym]?.forming;
+    setStats(f ?? candles[sym]?.at(-1), f ? "current minute (forming)" : "last closed minute");
+  }
+}
+chart.subscribeCrosshairMove(param => {
+  if (!param.time) { hovering = false; return renderHero(); }
+  hovering = true;
+  const c = barsFor(selected).find(c => c.open_time / 1000 === param.time);
+  if (c) setStats(c, fmtTime(c.open_time) + (c.built_by ? ` · built by ${c.built_by}` : " · forming"));
+});
+
+function renderTable() {
+  const rowsHtml = (candles[selected] ?? []).slice(-8).reverse().map(c => {
+    const dir = +c.close >= +c.open ? "up" : "down";
+    return `<tr>
+      <td class="num">${fmtTime(c.open_time)} <span class="${dir}">${dir === "up" ? "▲" : "▼"}</span></td>
+      <td class="num">${fmtPrice(c.open, selected)}</td>
+      <td class="num">${fmtPrice(c.high, selected)}</td>
+      <td class="num">${fmtPrice(c.low, selected)}</td>
+      <td class="num">${fmtPrice(c.close, selected)}</td>
+      <td class="num">${fmtVol(c.volume)}</td>
+      <td class="num">${Number(c.trades).toLocaleString()}</td>
+      <td><span class="badge">${c.built_by ?? "?"}</span></td>
+    </tr>`;
+  }).join("");
+  document.getElementById("tbody").innerHTML = rowsHtml || '<tr><td colspan="8" style="color:var(--muted)">No closed candles yet.</td></tr>';
+}
+
+function select(sym) {
+  selected = sym;
+  try { localStorage.setItem("selected", sym); } catch {}
+  heroPrev = null; hovering = false;
+  layoutRows();
+  renderChart(true);
+  renderHero();
+  renderTable();
+  loadHistory(sym);
+}
+// The snapshot only carries the last hour per coin; fetch the selected coin's full history.
+async function loadHistory(sym) {
+  try {
+    const res = await fetch(`/api/candles/${sym}`);
+    if (!res.ok) return;
+    (await res.json()).forEach(addCandle);
+    if (sym === selected) { renderChart(true); renderTable(); renderHero(); }
+  } catch {}
+}
+
+// ---------- data from the server ----------
+function addCandle(c) {
+  const cs = candles[c.symbol] ??= [];
+  const i = cs.findIndex(x => x.open_time >= c.open_time);
+  if (i === -1) cs.push(c);
+  else if (cs[i].open_time === c.open_time) cs[i] = c; // republished candle replaces the old copy
+  else cs.splice(i, 0, c);
+}
+
+function connect() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  const conn = document.getElementById("conn"), connText = document.getElementById("conn-text");
+  ws.onopen = () => { conn.className = "pill live"; connText.textContent = "Live"; };
+  ws.onclose = () => { conn.className = "pill down"; connText.textContent = "Reconnecting…"; setTimeout(connect, 2000); };
+  ws.onmessage = ev => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === "snapshot") {
+      for (const k of Object.keys(candles)) delete candles[k];
+      Object.assign(candles, msg.candles);
+      Object.assign(live, msg.live);
+      ranking = msg.symbols ?? [];
+      layoutDirty = true;
+      layoutRows();
+      symbols().forEach(updateRow);
+      renderChart(true); renderHero(); renderTable();
+      loadHistory(selected);
+    } else if (msg.type === "candles") {
+      const touched = new Set();
+      msg.candles.forEach(c => { addCandle(c); touched.add(c.symbol); });
+      layoutRows();
+      touched.forEach(updateRow);
+      if (touched.has(selected)) { renderChart(false); renderTable(); renderHero(); }
+    } else if (msg.type === "live") {
+      Object.assign(live, msg.live);
+      layoutRows();
+      for (const sym of Object.keys(msg.live)) { updateRow(sym); updateForming(sym); }
+      if (msg.live[selected]) renderHero();
+    }
+  };
+}
+
+setInterval(() => {
+  document.getElementById("clock").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}, 1000);
+layoutRows();
+select(selected);
+connect();
+</script>
+</body>
+</html>

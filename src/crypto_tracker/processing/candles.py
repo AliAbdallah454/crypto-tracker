@@ -3,8 +3,8 @@
 Each copy of this script is one member of the "candle-builder" consumer group; Kafka
 splits the trade partitions between however many copies are running. Usage:
 
-    uv run python -m crypto_tracker.candles --name consumer-1
-    uv run python -m crypto_tracker.candle_group        # launches 2 members at once
+    uv run python -m crypto_tracker.processing.candles --name consumer-1
+    uv run python -m crypto_tracker.processing.candle_group        # launches 2 members at once
 
 A candle for minute M of a symbol is closed and published when the first of these happens:
   1. a trade for a later minute of the same symbol arrives,

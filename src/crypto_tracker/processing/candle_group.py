@@ -1,10 +1,10 @@
 """Launch several candle-builder processes in the same consumer group.
 
-    uv run python -m crypto_tracker.candle_group             # 2 consumers
-    uv run python -m crypto_tracker.candle_group -n 3        # 3 consumers
+    uv run python -m crypto_tracker.processing.candle_group             # 2 consumers
+    uv run python -m crypto_tracker.processing.candle_group -n 3        # 3 consumers
 
 Each consumer is a separate OS process, exactly as if you had started
-`python -m crypto_tracker.candles` in separate terminals. Ctrl+C stops them all.
+`python -m crypto_tracker.processing.candles` in separate terminals. Ctrl+C stops them all.
 """
 
 import argparse
@@ -21,7 +21,7 @@ def main() -> None:
 
     procs = [
         subprocess.Popen([
-            sys.executable, "-u", "-m", "crypto_tracker.candles",
+            sys.executable, "-u", "-m", "crypto_tracker.processing.candles",
             "--name", f"consumer-{i}", "--group", args.group,
         ])
         for i in range(1, args.consumers + 1)

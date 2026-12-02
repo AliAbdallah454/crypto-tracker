@@ -2,9 +2,10 @@
 
 Start Kafka first with `docker compose up -d`. Usage:
 
-    uv run python -m crypto_tracker.producer                  # top 10 coins -> topic "trades"
-    uv run python -m crypto_tracker.producer solusdt bnbusdt  # pick symbols
-    uv run python -m crypto_tracker.producer --bootstrap localhost:9092 --topic trades
+    uv run python -m crypto_tracker.ingestion.producer                  # top 100 coins -> topic "trades"
+    uv run python -m crypto_tracker.ingestion.producer --top 20         # top 20 instead
+    uv run python -m crypto_tracker.ingestion.producer solusdt bnbusdt  # pick symbols
+    uv run python -m crypto_tracker.ingestion.producer --bootstrap localhost:9092 --topic trades
 """
 
 import argparse
@@ -16,7 +17,7 @@ import time
 import websockets
 from confluent_kafka import KafkaError, Message, Producer
 
-from crypto_tracker.binance_stream import DEFAULT_SYMBOLS, build_url
+from crypto_tracker.ingestion.binance_stream import DEFAULT_TOP, build_url, top_symbols
 
 
 def normalize_trade(data: dict) -> dict:
@@ -102,13 +103,14 @@ async def run(symbols: list[str], bootstrap: str, topic: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("symbols", nargs="*", default=DEFAULT_SYMBOLS)
+    parser.add_argument("symbols", nargs="*", help="symbols to stream (default: the current top coins)")
+    parser.add_argument("--top", type=int, default=DEFAULT_TOP, help="how many top coins when no symbols are given")
     parser.add_argument("--bootstrap", default="localhost:9092")
     parser.add_argument("--topic", default="trades")
     args = parser.parse_args()
 
     try:
-        asyncio.run(run(args.symbols, args.bootstrap, args.topic))
+        asyncio.run(run(args.symbols or top_symbols(args.top), args.bootstrap, args.topic))
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
 
