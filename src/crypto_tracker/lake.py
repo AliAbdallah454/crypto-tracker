@@ -8,6 +8,8 @@ Views (they store only the query, so they always see the newest files):
     candles_live       candles built from the stream, deduplicated   data/candles_live/
     candles            both together, one row per (symbol, open_time); the backfill wins where
                        both have a minute, since its candles are always complete
+    elon_posts         Elon Musk's posts from downloaded datasets and the live stream, one row
+                       per post   data/elon_posts/ (see crypto_tracker.backfill.elon_posts)
 
 Paths are relative, so run duckdb from the project folder. Re-run this module after the first
 live or backfilled files appear, since a source without files is replaced by an empty view.
@@ -58,6 +60,15 @@ def view_sql(data_dir: Path) -> dict[str, str]:
         SELECT * FROM candles_live l
         WHERE NOT EXISTS (SELECT 1 FROM candles_backfill b WHERE b.symbol = l.symbol AND b.open_time = l.open_time)
     """
+    # Elon Musk's posts from downloaded datasets, and later from the live stream
+    # (data/elon_posts_live/), with the same columns. One row per post: the most recently
+    # fetched copy has the newest counts.
+    post_dirs = [d for d in (data_dir / "elon_posts", data_dir / "elon_posts_live") if any(d.glob("**/*.parquet"))]
+    if post_dirs:
+        views["elon_posts"] = "\nUNION ALL BY NAME\n".join(
+            f"SELECT * EXCLUDE (year) FROM read_parquet('{d}/**/*.parquet', hive_partitioning = true, union_by_name = true)"
+            for d in post_dirs
+        ) + "\nQUALIFY row_number() OVER (PARTITION BY source, id ORDER BY fetched_at DESC NULLS LAST) = 1"
     return views
 
 
@@ -81,7 +92,8 @@ def main() -> None:
 
     with duckdb.connect(args.db) as con:
         create_views(con, args.data_dir)
-        print(f"Views candles, candles_backfill and candles_live are in {args.db}\n")
+        names = ", ".join(view_sql(args.data_dir))
+        print(f"Views {names} are in {args.db}\n")
         con.sql("""
             SELECT symbol, source, count(*) AS candles, min(ts) AS first, max(ts) AS last
             FROM candles GROUP BY ALL ORDER BY symbol, source
