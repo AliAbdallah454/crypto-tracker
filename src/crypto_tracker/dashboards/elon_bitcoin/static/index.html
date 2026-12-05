@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elon × Bitcoin</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+  :root {
+    --page: #0d0d0d;
+    --surface: #151617;
+    --surface-2: #1c1d1f;
+    --line: #26272a;
+    --text: #f0efec;
+    --text-2: #a3a29b;
+    --muted: #6f6e69;
+    /* Same validated up/down pair as the candles dashboard; direction is always also shown
+       with ▲/▼, so colour never carries it alone. */
+    --up: #26a69a;
+    --down: #ef5350;
+    --post: #f2b33d;   /* marks the selected post on the chart, always with a text label */
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--page); color: var(--text);
+    font: 14px/1.45 Inter, system-ui, -apple-system, sans-serif;
+    display: flex; flex-direction: column;
+  }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .up { color: var(--up); }
+  .down { color: var(--down); }
+  .muted { color: var(--muted); }
+
+  header {
+    display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap;
+    padding: 12px 20px; border-bottom: 1px solid var(--line);
+  }
+  .brand { font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .brand .logo {
+    width: 22px; height: 22px; border-radius: 6px;
+    background: linear-gradient(135deg, var(--post), #f7931a 60%, var(--down));
+  }
+  .brand small { color: var(--muted); font-weight: 500; }
+  .spacer { flex: 1; }
+  .pill {
+    display: inline-flex; align-items: baseline; gap: 6px;
+    padding: 4px 10px; border-radius: 999px; background: var(--surface-2);
+    color: var(--text-2); font-size: 12px; font-weight: 500; white-space: nowrap;
+  }
+  .pill b { color: var(--text); font-weight: 600; }
+
+  .layout { flex: 1; display: grid; grid-template-columns: 340px 1fr; min-height: 0; }
+
+  /* --- list of posts --- */
+  aside { border-right: 1px solid var(--line); overflow-y: auto; padding: 0 8px 8px; }
+  .search { position: sticky; top: 0; z-index: 1; background: var(--page); padding: 10px 0 8px; display: flex; gap: 8px; align-items: center; }
+  .search input {
+    flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+    color: var(--text); font: inherit; padding: 8px 10px; outline: none;
+  }
+  .search input:focus { border-color: #3a3b3f; }
+  .search small { color: var(--muted); font-size: 11px; white-space: nowrap; }
+  .post-row {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px;
+    padding: 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent;
+  }
+  .post-row:hover { background: var(--surface); }
+  .post-row.active { background: var(--surface-2); border-color: var(--line); }
+  .post-row.no-data { opacity: .55; }
+  .post-row.hidden { display: none; }
+  .post-row .date { color: var(--text-2); font-size: 12px; }
+  .post-row .snippet {
+    grid-column: 1 / -1; color: var(--text); font-size: 13px;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .post-row .change { font-size: 12px; text-align: right; }
+  .post-row .change span { color: var(--muted); }
+
+  /* --- detail --- */
+  main { overflow-y: auto; padding: 16px 20px 20px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .post-meta { display: flex; gap: 8px 14px; flex-wrap: wrap; align-items: baseline; color: var(--text-2); font-size: 12px; margin-bottom: 8px; }
+  .post-meta a { color: var(--text-2); }
+  .post-meta a:hover { color: var(--text); }
+  .post-text { font-size: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .quoted {
+    margin-top: 10px; padding: 10px 12px; border-left: 3px solid var(--line); background: var(--surface-2);
+    border-radius: 0 8px 8px 0; color: var(--text-2); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .quoted b { color: var(--text); font-weight: 600; }
+
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .tile .label { color: var(--text-2); font-size: 12px; }
+  .tile .value { font-size: 22px; font-weight: 600; margin-top: 2px; }
+  .tile .sub { color: var(--muted); font-size: 12px; }
+
+  .chart-card { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+  .chart-head { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .chart-head h2 { font-size: 14px; margin: 0; font-weight: 600; }
+  .readout { color: var(--text-2); font-size: 12px; }
+  .seg { display: inline-flex; background: var(--surface-2); border-radius: 8px; padding: 2px; }
+  .seg button {
+    background: none; border: 0; color: var(--text-2); font: 500 12px Inter, sans-serif;
+    padding: 5px 10px; border-radius: 6px; cursor: pointer;
+  }
+  .seg button.on { background: var(--line); color: var(--text); }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; padding: 8px 16px; color: var(--text-2); font-size: 12px; border-top: 1px solid var(--line); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  #chart { height: 440px; position: relative; }
+  .empty { display: grid; place-items: center; height: 100%; color: var(--muted); padding: 24px; text-align: center; }
+
+  @media (max-width: 860px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .brand small { display: none; }
+    aside { border-right: 0; border-bottom: 1px solid var(--line); max-height: 38vh; }
+    main { padding: 14px 16px; }
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #chart { height: 340px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><div class="logo"></div>Elon × Bitcoin <small>BTC price 5 days before and after each post that mentions Bitcoin</small></div>
+  <div class="spacer"></div>
+  <span class="pill" id="pill-count">loading…</span>
+  <span class="pill" id="pill-1d"></span>
+  <span class="pill" id="pill-5d"></span>
+</header>
+
+<div class="layout">
+  <aside>
+    <div class="search"><input id="search" placeholder="Search posts…" autocomplete="off"><small id="shown"></small></div>
+    <div id="list"></div>
+  </aside>
+
+  <main>
+    <div class="card" id="post"><div class="muted">Pick a post on the left.</div></div>
+    <div class="tiles" id="tiles"></div>
+    <div class="card chart-card">
+      <div class="chart-head">
+        <h2>BTC/USDT, ±5 days</h2>
+        <div class="seg" id="intervals">
+          <button data-i="15m">15m</button><button data-i="1h" class="on">1h</button><button data-i="4h">4h</button>
+        </div>
+        <div class="spacer"></div>
+        <div class="readout num" id="readout"></div>
+      </div>
+      <div id="chart"></div>
+      <div class="legend">
+        <span><i style="background:var(--up)"></i>▲ candle closed higher</span>
+        <span><i style="background:var(--down)"></i>▼ candle closed lower</span>
+        <span><i style="background:var(--post)"></i>This post (dashed line: price at post)</span>
+        <span><i style="background:var(--text-2)"></i>His other Bitcoin posts</span>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+let mentions = [], selected = null, interval = "1h", windowData = null;
+
+// Post texts come HTML-escaped (&amp;); decode once, then always insert as text.
+const decode = (s) => new DOMParser().parseFromString(s ?? "", "text/html").documentElement.textContent;
+const pct = (from, to) => (from && to ? (to / from - 1) * 100 : null);
+const fmtPct = (p) => (p == null ? "–" : `${p >= 0 ? "▲" : "▼"} ${p >= 0 ? "+" : ""}${p.toFixed(2)}%`);
+const cls = (p) => (p == null ? "muted" : p >= 0 ? "up" : "down");
+const fmtPrice = (v) => (v == null ? "–" : "$" + v.toLocaleString("en-US", { maximumFractionDigits: v < 100 ? 4 : 2 }));
+const fmtDate = (t) => new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+const fmtCompact = (n) => (n == null ? null : Intl.NumberFormat("en", { notation: "compact" }).format(n));
+const median = (xs) => {
+  const s = xs.filter((x) => x != null).sort((a, b) => a - b);
+  return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : null;
+};
+
+// --- chart ---------------------------------------------------------------------------------
+const chart = LightweightCharts.createChart($("chart"), {
+  autoSize: true,
+  layout: { background: { color: css("--surface") }, textColor: css("--text-2"), fontFamily: "Inter, sans-serif" },
+  grid: { vertLines: { color: "rgba(255,255,255,0.03)" }, horzLines: { color: "rgba(255,255,255,0.04)" } },
+  rightPriceScale: { borderColor: css("--line") },
+  timeScale: { borderColor: css("--line"), timeVisible: true, secondsVisible: false },
+  crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+});
+const candles = chart.addCandlestickSeries({
+  upColor: css("--up"), downColor: css("--down"), wickUpColor: css("--up"), wickDownColor: css("--down"), borderVisible: false,
+});
+const volume = chart.addHistogramSeries({ priceScaleId: "", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false });
+volume.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+let postLine = null;
+
+function drawChart() {
+  const w = windowData;
+  if (postLine) { candles.removePriceLine(postLine); postLine = null; }
+  if (!w || !w.candles.length) {
+    candles.setData([]); volume.setData([]); candles.setMarkers([]);
+    $("readout").textContent = "No BTC candles in the data lake for this period (history starts 2017-08-17).";
+    return;
+  }
+  const bucket = { "15m": 900, "1h": 3600, "4h": 14400 }[w.interval];
+  const snap = (t) => Math.floor(t / bucket) * bucket;  // markers must sit on a candle's time
+  candles.setData(w.candles.map(({ time, open, high, low, close }) => ({ time, open, high, low, close })));
+  volume.setData(w.candles.map((c) => ({
+    time: c.time, value: c.volume, color: c.close >= c.open ? "rgba(38,166,154,0.35)" : "rgba(239,83,80,0.35)",
+  })));
+  const markers = [
+    { time: snap(w.post.time), position: "aboveBar", color: css("--post"), shape: "arrowDown", text: "This post" },
+    ...w.nearby.map((m) => ({ time: snap(m.time), position: "belowBar", color: css("--text-2"), shape: "arrowUp", text: "Other post" })),
+  ].sort((a, b) => a.time - b.time);
+  candles.setMarkers(markers);
+  if (w.post.at_post) {
+    postLine = candles.createPriceLine({
+      price: w.post.at_post, color: css("--post"), lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed,
+      axisLabelVisible: true, title: "at post",
+    });
+  }
+  chart.timeScale().fitContent();
+  showReadout(null);
+}
+
+function showReadout(c) {
+  const w = windowData;
+  if (!w || !w.candles.length) return;
+  c = c || w.candles[w.candles.length - 1];
+  const t = c.time ?? c.t;
+  const days = (t - w.post.time) / 86400;
+  const rel = days === 0 ? "at post" : `${days > 0 ? "+" : "−"}${Math.abs(days).toFixed(1)}d from post`;
+  const p = pct(w.post.at_post, c.close);
+  $("readout").innerHTML = "";
+  const parts = [
+    [fmtDate(t), ""], [rel, ""],
+    [`O ${fmtPrice(c.open)}  H ${fmtPrice(c.high)}  L ${fmtPrice(c.low)}  C ${fmtPrice(c.close)}`, ""],
+    [`${fmtPct(p)} vs post`, cls(p)],
+  ];
+  parts.forEach(([text, k], i) => {
+    const span = document.createElement("span");
+    span.textContent = (i ? "  ·  " : "") + text;
+    if (k) span.className = k;
+    $("readout").appendChild(span);
+  });
+}
+
+chart.subscribeCrosshairMove((param) => {
+  const d = param.time && param.seriesData.get(candles);
+  showReadout(d ? { ...d, time: param.time } : null);
+});
+
+// --- data ----------------------------------------------------------------------------------
+async function loadWindow() {
+  if (!selected) return;
+  const id = selected.id, iv = interval;
+  const res = await fetch(`/api/window/${id}?interval=${iv}`);
+  if (!res.ok) { $("readout").textContent = "Could not load prices."; return; }
+  const data = await res.json();
+  if (selected.id === id && interval === iv) { windowData = data; drawChart(); }
+}
+
+function renderPost(m) {
+  const card = $("post");
+  card.innerHTML = "";
+  const meta = document.createElement("div");
+  meta.className = "post-meta";
+  const items = [fmtDate(m.time)];
+  if (m.is_reply && m.in_reply_to_author) items.push(`reply to @${m.in_reply_to_author}`);
+  if (m.likes != null) items.push(`${fmtCompact(m.likes)} likes`);
+  if (m.views != null) items.push(`${fmtCompact(m.views)} views`);
+  items.forEach((t) => { const s = document.createElement("span"); s.textContent = t; meta.appendChild(s); });
+  if (m.url) {
+    const a = document.createElement("a");
+    a.href = m.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = "View on X ↗";
+    meta.appendChild(a);
+  }
+  const text = document.createElement("div");
+  text.className = "post-text";
+  text.textContent = decode(m.text);
+  card.append(meta, text);
+  if (m.quoted_text) {
+    const q = document.createElement("div");
+    q.className = "quoted";
+    const who = document.createElement("b");
+    who.textContent = `@${m.quoted_author ?? "unknown"}: `;
+    q.append(who, document.createTextNode(decode(m.quoted_text)));
+    card.appendChild(q);
+  }
+
+  const tiles = [
+    ["5 days before → post", pct(m.before_5d, m.at_post), `${fmtPrice(m.before_5d)} → ${fmtPrice(m.at_post)}`],
+    ["1 hour after", pct(m.at_post, m.after_1h), fmtPrice(m.after_1h)],
+    ["1 day after", pct(m.at_post, m.after_1d), fmtPrice(m.after_1d)],
+    ["5 days after", pct(m.at_post, m.after_5d), fmtPrice(m.after_5d)],
+  ];
+  $("tiles").innerHTML = "";
+  for (const [label, p, sub] of tiles) {
+    const el = document.createElement("div");
+    el.className = "tile";
+    el.innerHTML = `<div class="label"></div><div class="value num"></div><div class="sub num"></div>`;
+    el.querySelector(".label").textContent = label;
+    el.querySelector(".value").textContent = fmtPct(p);
+    el.querySelector(".value").classList.add(cls(p));
+    el.querySelector(".sub").textContent = m.at_post == null ? "no BTC data" : sub;
+    $("tiles").appendChild(el);
+  }
+}
+
+function select(m) {
+  selected = m;
+  document.querySelectorAll(".post-row").forEach((r) => r.classList.toggle("active", r.dataset.id === m.id));
+  document.querySelector(".post-row.active")?.scrollIntoView({ block: "nearest" });
+  history.replaceState(null, "", `#${m.id}`);
+  renderPost(m);
+  windowData = null;
+  loadWindow();
+}
+
+function renderList() {
+  const list = $("list");
+  list.innerHTML = "";
+  for (const m of mentions) {
+    const row = document.createElement("div");
+    row.className = "post-row" + (m.at_post == null ? " no-data" : "");
+    row.dataset.id = m.id;
+    row.dataset.search = decode(m.text).toLowerCase();
+    const p = pct(m.at_post, m.after_1d);
+    row.innerHTML = `<div class="date num"></div><div class="change num"></div><div class="snippet"></div>`;
+    row.querySelector(".date").textContent = fmtDate(m.time).slice(0, 10);
+    const ch = row.querySelector(".change");
+    if (m.at_post == null) { ch.textContent = "no BTC data"; ch.classList.add("muted"); }
+    else { ch.textContent = fmtPct(p) + " "; ch.classList.add(cls(p)); const s = document.createElement("span"); s.textContent = "1d"; ch.appendChild(s); }
+    row.querySelector(".snippet").textContent = decode(m.text);
+    row.addEventListener("click", () => select(m));
+    list.appendChild(row);
+  }
+  $("shown").textContent = `${mentions.length} posts`;
+}
+
+function renderSummary() {
+  const priced = mentions.filter((m) => m.at_post != null);
+  const d1 = priced.map((m) => pct(m.at_post, m.after_1d)).filter((p) => p != null);
+  const d5 = priced.map((m) => pct(m.at_post, m.after_5d)).filter((p) => p != null);
+  $("pill-count").innerHTML = `<b>${mentions.length}</b> Bitcoin posts`;
+  const pill = (el, label, xs) => {
+    const med = median(xs), up = xs.filter((x) => x > 0).length;
+    el.innerHTML = `${label} median <b class="num"></b> · up ${up} of ${xs.length}`;
+    el.querySelector("b").textContent = fmtPct(med);
+    el.querySelector("b").className = "num " + cls(med);
+  };
+  pill($("pill-1d"), "1 day after:", d1);
+  pill($("pill-5d"), "5 days after:", d5);
+}
+
+$("search").addEventListener("input", (e) => {
+  const q = e.target.value.trim().toLowerCase();
+  let shown = 0;
+  document.querySelectorAll(".post-row").forEach((r) => {
+    const hit = !q || r.dataset.search.includes(q);
+    r.classList.toggle("hidden", !hit);
+    shown += hit;
+  });
+  $("shown").textContent = q ? `${shown} of ${mentions.length}` : `${mentions.length} posts`;
+});
+
+$("intervals").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  interval = b.dataset.i;
+  document.querySelectorAll("#intervals button").forEach((x) => x.classList.toggle("on", x === b));
+  loadWindow();
+});
+
+(async function init() {
+  const res = await fetch("/api/mentions");
+  if (!res.ok) { $("post").textContent = "Could not load posts from the data lake: " + (await res.text()); return; }
+  mentions = (await res.json()).mentions;
+  renderSummary();
+  renderList();
+  const fromHash = mentions.find((m) => m.id === location.hash.slice(1));
+  const first = fromHash || mentions.find((m) => m.at_post != null) || mentions[0];
+  if (first) select(first);
+})();
+</script>
+</body>
+</html>
