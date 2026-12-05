@@ -12,3 +12,6 @@ wheels/
 # Downloaded and generated data
 /data/
 csv-data
+
+# Env vars
+.env
