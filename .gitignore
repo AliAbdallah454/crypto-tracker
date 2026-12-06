@@ -15,3 +15,5 @@ csv-data
 
 # Env vars
 .env
+# Airflow task logs
+/airflow/logs/

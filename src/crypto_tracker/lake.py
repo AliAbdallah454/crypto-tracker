@@ -10,6 +10,9 @@ Views (they store only the query, so they always see the newest files):
                        both have a minute, since its candles are always complete
     elon_posts         Elon Musk's posts from downloaded datasets and the live stream, one row
                        per post   data/elon_posts/ (see crypto_tracker.backfill.elon_posts)
+    mention_impact     gold: each post that mentions a coin, with the price around it
+                       data/gold/mention_impact.parquet (see crypto_tracker.gold.mention_impact)
+    quality_results    every data quality check that has run   data/quality/ (crypto_tracker.quality)
 
 Paths are relative, so run duckdb from the project folder. Re-run this module after the first
 live or backfilled files appear, since a source without files is replaced by an empty view.
@@ -69,6 +72,12 @@ def view_sql(data_dir: Path) -> dict[str, str]:
             f"SELECT * EXCLUDE (year) FROM read_parquet('{d}/**/*.parquet', hive_partitioning = true, union_by_name = true)"
             for d in post_dirs
         ) + "\nQUALIFY row_number() OVER (PARTITION BY source, id ORDER BY fetched_at DESC NULLS LAST) = 1"
+    if (data_dir / "gold" / "mention_impact.parquet").exists():
+        views["mention_impact"] = f"SELECT * FROM read_parquet('{data_dir}/gold/mention_impact.parquet')"
+    if any((data_dir / "quality").glob("**/*.parquet")):
+        views["quality_results"] = f"""
+            SELECT * EXCLUDE (date) FROM read_parquet('{data_dir}/quality/**/*.parquet', hive_partitioning = true)
+        """
     return views
 
 

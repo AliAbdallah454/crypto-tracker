@@ -293,6 +293,8 @@ def main() -> None:
         print(f"Removed {removed} files superseded by more complete ones")
     print(f"Done: {len(tasks) - failed} succeeded, {failed} failed" + (" (re-run to retry)" if failed else ""))
     summarize(args.data_dir)
+    if failed:
+        raise SystemExit(1)  # so a scheduler (Airflow) sees the run as failed and retries it
 
 
 if __name__ == "__main__":

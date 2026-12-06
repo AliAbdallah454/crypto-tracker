@@ -1,6 +1,7 @@
 """Write closed candles from the `candles.1m` topic to Parquet files, next to the backfill.
 
     uv run python -m crypto_tracker.processing.candle_writer
+    uv run python -m crypto_tracker.processing.candle_writer --compact 2026-12-04   # compact one day
 
 Each copy of this script is one member of the "candle-writer" consumer group. It buffers
 candles and, every minute, writes them to Parquet and only then commits the offsets. After a
@@ -11,8 +12,9 @@ Layout, hive-partitioned by the candle's UTC date:
     data/candles_live/date=2026-12-03/part-<uuid>.parquet    today: one small file per flush
     data/candles_live/date=2026-12-02/candles.parquet        past days: compacted into one file
 
-Past days are compacted automatically: their part files are merged, deduplicated and replaced
-by a single candles.parquet. Query live and backfilled candles together with
+Compacting a past day merges its part files, deduplicates them and replaces them with a single
+candles.parquet. The writer doesn't do this itself: the Airflow DAG `candles_daily` runs
+`--compact` for each finished day (see airflow/). Query live and backfilled candles together with
 `uv run python -m crypto_tracker.lake`.
 """
 
@@ -102,6 +104,18 @@ def compact(folder: Path) -> int:
     return rows
 
 
+def compact_day(root: Path, day: date) -> None:
+    """Compact one finished day. Safe to re-run: an already compacted day is left as it is."""
+    if day >= datetime.now(UTC).date():
+        raise SystemExit(f"{day} isn't finished yet (UTC); only past days can be compacted")
+    folder = root / f"date={day}"
+    if not any(folder.glob("part-*.parquet")):
+        print(f"{folder}: nothing to compact")
+        return
+    rows = compact(folder)
+    print(f"{folder}: compacted into candles.parquet ({rows} candles)")
+
+
 class CandleWriter:
     def __init__(self, name: str, bootstrap: str, topic: str, group: str, root: Path, flush_interval: float) -> None:
         self.name = name
@@ -146,20 +160,6 @@ class CandleWriter:
         self.batch.clear()
         self.offsets.clear()
         self.last_flush = time.monotonic()
-        self.compact_past_days()
-
-    def compact_past_days(self) -> None:
-        today = datetime.now(UTC).date()
-        for folder in sorted(self.root.glob("date=*")):
-            if date.fromisoformat(folder.name.removeprefix("date=")) >= today:
-                continue
-            if not any(folder.glob("part-*.parquet")):
-                continue  # already compacted
-            try:
-                rows = compact(folder)
-                self.log(f"compacted {folder.name} into candles.parquet ({rows} candles)")
-            except (duckdb.Error, OSError) as e:  # e.g. another writer compacting the same day
-                self.log(f"could not compact {folder.name}, will retry: {str(e).splitlines()[0]}")
 
     def on_assign(self, consumer: Consumer, partitions: list[TopicPartition]) -> None:
         self.log(f"assigned partitions {sorted(tp.partition for tp in partitions)}")
@@ -176,7 +176,6 @@ class CandleWriter:
         signal.signal(signal.SIGTERM, self.stop)
         self.consumer.subscribe([self.topic], on_assign=self.on_assign, on_revoke=self.on_revoke)
         self.log(f"started (pid {os.getpid()}), writing to {self.root}/")
-        self.compact_past_days()
         try:
             while self.running:
                 msg = self.consumer.poll(0.5)
@@ -202,8 +201,13 @@ def main() -> None:
     parser.add_argument("--topic", default="candles.1m")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DIR)
     parser.add_argument("--flush-interval", type=float, default=FLUSH_INTERVAL_S, help="seconds between writes")
+    parser.add_argument("--compact", type=date.fromisoformat, metavar="DATE",
+                        help="compact one finished UTC day (YYYY-MM-DD) and exit, instead of consuming")
     args = parser.parse_args()
 
+    if args.compact:
+        compact_day(args.data_dir, args.compact)
+        return
     CandleWriter(args.name, args.bootstrap, args.topic, args.group, args.data_dir, args.flush_interval).run()
 
 

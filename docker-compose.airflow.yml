@@ -1,0 +1,131 @@
+# Airflow 3 for the batch side of the pipeline: backfills, compaction, quality checks, gold
+# tables, Postgres maintenance and health checks. The streaming services (producer, candle
+# builder, candle writer, trade archiver) keep running on their own; Airflow only watches them.
+#
+#   docker compose up -d                                        # Kafka first: Airflow joins its network
+#   docker compose -f docker-compose.airflow.yml up -d --build  # then Airflow
+#   docker compose -f docker-compose.airflow.yml down           # stop (add -v to also delete Airflow's history)
+#
+# Airflow UI:  http://localhost:8081   (no login: everyone is admin, for local use only)
+#
+# Values like ${PGPASSWORD} come from .env in this folder. DAGs are paused when they first
+# appear; switch them on in the UI.
+
+name: crypto-airflow
+
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: airflow/Dockerfile
+  image: crypto-airflow:3.4.0
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor  # tasks run as processes inside the scheduler container
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:airflow@airflow-db/airflow
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: local-development-only
+    AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "True"
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: UTC
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "True"
+    # The trades database on EC2, reached through the port mapping on your laptop
+    # (host.docker.internal is your laptop, seen from a container).
+    AIRFLOW_CONN_CRYPTO_POSTGRES: >-
+      {"conn_type": "postgres", "host": "host.docker.internal", "port": 5432,
+       "login": "${PGUSER}", "password": "${PGPASSWORD}", "schema": "${PGDATABASE}"}
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags
+    - ./airflow/logs:/opt/airflow/logs
+    - ./src:/opt/crypto/src:ro         # the project's code, live (installed in editable mode)
+    - ./data:/opt/crypto/data          # the lake
+    - ./csv-data:/opt/crypto/csv-data:ro
+  extra_hosts:
+    - "host.docker.internal:host-gateway"  # already defined on Docker Desktop; needed on Linux
+  networks: [default, kafka]
+  depends_on: &airflow-depends-on
+    airflow-db:
+      condition: service_healthy
+
+services:
+  # Airflow's own metadata (DAG runs, task states, XComs), not your data.
+  airflow-db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Creates or upgrades Airflow's tables and the pool, then exits.
+  airflow-init:
+    <<: *airflow-common
+    command:
+      - bash
+      - -c
+      - |
+        airflow db migrate
+        # Only one task at a time may rewrite data/crypto.duckdb (DuckDB allows one writer).
+        airflow pools set lake_views 1 "tasks that rewrite data/crypto.duckdb"
+
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "8081:8080"  # 8080 is taken by kafka-ui
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Decides what runs when, and (LocalExecutor) runs the tasks.
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Parses the files in airflow/dags/ into DAGs.
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Runs deferred tasks (waiting without holding a worker slot); part of a standard Airflow 3 setup.
+  airflow-triggerer:
+    <<: *airflow-common
+    command: triggerer
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  airflow-db:
+
+networks:
+  # Kafka's network from docker-compose.yml, so tasks can reach kafka:29092.
+  kafka:
+    name: crypto-thing_default
+    external: true
