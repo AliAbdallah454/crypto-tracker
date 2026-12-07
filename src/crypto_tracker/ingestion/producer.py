@@ -11,6 +11,7 @@ Start Kafka first with `docker compose up -d`. Usage:
 import argparse
 import asyncio
 import json
+import os
 import signal
 import time
 
@@ -105,7 +106,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("symbols", nargs="*", help="symbols to stream (default: the current top coins)")
     parser.add_argument("--top", type=int, default=DEFAULT_TOP, help="how many top coins when no symbols are given")
-    parser.add_argument("--bootstrap", default="localhost:9092")
+    parser.add_argument("--bootstrap", default=os.environ.get("KAFKA_BOOTSTRAP", "localhost:9092"))
     parser.add_argument("--topic", default="trades")
     args = parser.parse_args()
 

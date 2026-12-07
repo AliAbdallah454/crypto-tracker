@@ -212,7 +212,7 @@ def main() -> None:
     load_dotenv()  # DATABASE_URL and PGPASSWORD from .env, unless already set
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--name", default=f"archiver-{os.getpid()}")
-    parser.add_argument("--bootstrap", default="localhost:9092")
+    parser.add_argument("--bootstrap", default=os.environ.get("KAFKA_BOOTSTRAP", "localhost:9092"))
     parser.add_argument("--group", default="trade-archiver")
     parser.add_argument("--topic", default="trades")
     parser.add_argument("--dsn", default=os.environ.get("DATABASE_URL", DEFAULT_DSN))

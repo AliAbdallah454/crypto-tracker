@@ -1,9 +1,12 @@
 # Keep the image build context small and free of secrets: only the code and lock file are needed.
 .git
+.github
 .env
 .venv
 data
 csv-data
 notebooks
-airflow/logs
+airflow
+infra
+sql
 **/__pycache__

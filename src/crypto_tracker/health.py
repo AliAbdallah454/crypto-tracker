@@ -7,6 +7,7 @@ Exit code 1 if a check fails.
 """
 
 import argparse
+import os
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,7 +17,7 @@ from confluent_kafka import Consumer, ConsumerGroupTopicPartitions, KafkaExcepti
 from confluent_kafka.admin import AdminClient
 
 # Each consumer group and the topic it reads.
-GROUPS = {"candle-builder": "trades", "candle-writer": "candles.1m", "trade-archiver": "trades"}
+GROUPS = {"candle-builder": "trades", "candle-writer": "candles.1m", "trade-writer": "trades"}
 DEFAULT_MAX_LAG = 100_000  # messages behind, summed over the topic's partitions
 DEFAULT_MAX_AGE_S = 600  # the writer flushes every minute, so 10 minutes means it is stuck or down
 LIVE_DIR = Path("data/candles_live")
@@ -76,7 +77,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="check", required=True)
     lag = sub.add_parser("lag", help="consumer lag and running members of each group")
-    lag.add_argument("--bootstrap", default="localhost:9092")
+    lag.add_argument("--bootstrap", default=os.environ.get("KAFKA_BOOTSTRAP", "localhost:9092"))
     lag.add_argument("--group", action="append", metavar="GROUP=TOPIC",
                      help="a group to check and the topic it reads (repeatable; default: all of ours)")
     lag.add_argument("--max-lag", type=int, default=DEFAULT_MAX_LAG)

@@ -17,3 +17,10 @@ csv-data
 .env
 # Airflow task logs
 /airflow/logs/
+# Terraform: providers, state (local for now) and real variable values
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+# Airflow's AWS settings, generated from Terraform outputs
+/airflow/aws.env

@@ -1,48 +1,40 @@
-# Airflow 3 for the batch side of the pipeline: backfills, compaction, quality checks, gold
-# tables, Postgres maintenance and health checks. The streaming services (producer, candle
-# builder, candle writer, trade archiver) keep running on their own; Airflow only watches them.
+# Airflow 3 on the laptop, starting work on AWS: every task is a one-off ECS task (see
+# airflow/dags/common.py). The streaming services run on ECS by themselves; Airflow only runs
+# what happens once or once a day: the backfills and the daily compaction.
 #
-#   docker compose up -d                                        # Kafka first: Airflow joins its network
-#   docker compose -f docker-compose.airflow.yml up -d --build  # then Airflow
+#   terraform -chdir=infra/terraform/platform output -raw airflow_env > airflow/aws.env
+#   docker compose -f docker-compose.airflow.yml up -d
 #   docker compose -f docker-compose.airflow.yml down           # stop (add -v to also delete Airflow's history)
 #
 # Airflow UI:  http://localhost:8081   (no login: everyone is admin, for local use only)
 #
-# Values like ${PGPASSWORD} come from .env in this folder. DAGs are paused when they first
-# appear; switch them on in the UI.
+# AWS credentials: your ~/.aws is mounted, and Airflow uses the profile in $AIRFLOW_AWS_PROFILE
+# (default crypto-airflow, which assumes the role Terraform made for Airflow; see airflow/README.md).
 
 name: crypto-airflow
 
 x-airflow-common: &airflow-common
-  build:
-    context: .
-    dockerfile: airflow/Dockerfile
-  image: crypto-airflow:3.4.0
+  image: apache/airflow:3.4.0-python3.12 # the stock image already includes the Amazon provider
+  env_file:
+    - path: airflow/aws.env # ECS cluster, subnets, bucket... from Terraform
+      required: false
   environment:
-    AIRFLOW__CORE__EXECUTOR: LocalExecutor  # tasks run as processes inside the scheduler container
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:airflow@airflow-db/airflow
     AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
     AIRFLOW__API_AUTH__JWT_SECRET: local-development-only
     AIRFLOW__CORE__LOAD_EXAMPLES: "False"
-    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "True"
     AIRFLOW__CORE__DEFAULT_TIMEZONE: UTC
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "True"
-    # The trades database on EC2, reached through the port mapping on your laptop
-    # (host.docker.internal is your laptop, seen from a container).
-    AIRFLOW_CONN_CRYPTO_POSTGRES: >-
-      {"conn_type": "postgres", "host": "host.docker.internal", "port": 5432,
-       "login": "${PGUSER}", "password": "${PGPASSWORD}", "schema": "${PGDATABASE}"}
+    AWS_PROFILE: ${AIRFLOW_AWS_PROFILE:-crypto-airflow}
+    AIRFLOW_CONN_AWS_DEFAULT: '{"conn_type": "aws"}' # credentials and region come from the profile and aws.env
   volumes:
     - ./airflow/dags:/opt/airflow/dags
     - ./airflow/logs:/opt/airflow/logs
-    - ./src:/opt/crypto/src:ro         # the project's code, live (installed in editable mode)
-    - ./data:/opt/crypto/data          # the lake
-    - ./csv-data:/opt/crypto/csv-data:ro
-  extra_hosts:
-    - "host.docker.internal:host-gateway"  # already defined on Docker Desktop; needed on Linux
-  networks: [default, kafka]
+    - ./csv-data:/opt/airflow/csv-data:ro # the posts dataset, uploaded to S3 by backfill_elon_posts
+    - ${HOME}/.aws:/home/airflow/.aws     # writable: refreshing SSO credentials updates its cache
   depends_on: &airflow-depends-on
     airflow-db:
       condition: service_healthy
@@ -63,22 +55,16 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # Creates or upgrades Airflow's tables and the pool, then exits.
+  # Creates or upgrades Airflow's tables, then exits.
   airflow-init:
     <<: *airflow-common
-    command:
-      - bash
-      - -c
-      - |
-        airflow db migrate
-        # Only one task at a time may rewrite data/crypto.duckdb (DuckDB allows one writer).
-        airflow pools set lake_views 1 "tasks that rewrite data/crypto.duckdb"
+    command: db migrate
 
   airflow-apiserver:
     <<: *airflow-common
     command: api-server
     ports:
-      - "8081:8080"  # 8080 is taken by kafka-ui
+      - "8081:8080" # 8080 is taken by kafka-ui
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
       interval: 15s
@@ -91,7 +77,7 @@ services:
       airflow-init:
         condition: service_completed_successfully
 
-  # Decides what runs when, and (LocalExecutor) runs the tasks.
+  # Decides what runs when, and (LocalExecutor) runs the tasks, which only start and follow ECS tasks.
   airflow-scheduler:
     <<: *airflow-common
     command: scheduler
@@ -123,9 +109,3 @@ services:
 
 volumes:
   airflow-db:
-
-networks:
-  # Kafka's network from docker-compose.yml, so tasks can reach kafka:29092.
-  kafka:
-    name: crypto-thing_default
-    external: true

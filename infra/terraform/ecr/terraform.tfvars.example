@@ -1,0 +1,4 @@
+# cp terraform.tfvars.example terraform.tfvars, then edit.
+github_repository = "AliAbdallah454/crypto-tracker"
+# region          = "us-east-1"
+# create_github_oidc_provider = true    # only in an account without a GitHub OIDC provider

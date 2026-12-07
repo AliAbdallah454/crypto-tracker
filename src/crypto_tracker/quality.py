@@ -64,7 +64,7 @@ SUITES: dict[str, list[Check]] = {
             SELECT symbol, count(DISTINCT open_time) / 1440 AS share, share >= 0.95
             FROM candles_live WHERE {DAY} AND symbol IN (SELECT unnest($symbols)) GROUP BY symbol
         """, ok_if_empty=False),
-        Check("live_matches_backfill", "warn", ">= 95% of live candles equal Binance's own (close and volume)", f"""
+        Check("live_matches_backfill", "warn", ">= 95% of live candles equal Binance's own (close and volume)", """
             SELECT l.symbol, avg(CASE WHEN l.close = b.close AND l.volume = b.volume THEN 1 ELSE 0 END) AS share,
                    share >= 0.95
             FROM candles_live l JOIN candles_backfill b USING (symbol, open_time)

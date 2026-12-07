@@ -2,23 +2,22 @@
 
     uv run python -m crypto_tracker.backfill.elon_posts
     uv run python -m crypto_tracker.backfill.elon_posts --csv-dir csv-data/another_dataset
+    uv run python -m crypto_tracker.backfill.elon_posts --csv-dir s3://<bucket>/raw/elon_posts
 
 The CSVs stay where they are as the untouched raw copy; re-running rebuilds the Parquet from
-them. Column names are generic (source, author, created_at, text, ...) so posts streamed
+them. The lake is `data/` locally, or S3 when $LAKE_ROOT says so (see crypto_tracker.storage). Column names are generic (source, author, created_at, text, ...) so posts streamed
 later, from X or other sites, can be written with the same schema.
 
 Layout, hive-partitioned so DuckDB turns the folder names into columns:
-    data/elon_posts/source=x/year=2021/data_0.parquet
+    data/elon_posts/source=x/year=2021/posts_<uuid>.parquet
 """
 
 import argparse
-import shutil
-from pathlib import Path
 
-import duckdb
+from crypto_tracker import storage
 
-DEFAULT_CSV_DIR = Path("csv-data/elon_must_tweets_2010_2025_april")
-DEFAULT_DIR = Path("data/elon_posts")
+DEFAULT_CSV_DIR = "csv-data/elon_must_tweets_2010_2025_april"
+DEFAULT_DIR = storage.lake_path("elon_posts")
 AUTHOR = "elonmusk"
 
 # Ids are 19-digit numbers. Auto-detection reads the sparse id columns as DOUBLE, which
@@ -63,21 +62,23 @@ SELECT_POSTS = f"""
 """
 
 
-def convert(csv_dir: Path, dest: Path) -> None:
-    posts_csv = csv_dir / "all_musk_posts.csv"
-    quotes_csv = csv_dir / "musk_quote_tweets.csv"
-    tmp = dest.with_name(dest.name + ".tmp")
-    shutil.rmtree(tmp, ignore_errors=True)
-    with duckdb.connect() as con:
-        sql = SELECT_POSTS.format(author=AUTHOR, posts_csv=posts_csv, quotes_csv=quotes_csv)
-        con.execute(f"COPY ({sql}) TO '{tmp}' (FORMAT parquet, PARTITION_BY (source, year), COMPRESSION zstd)")
-    # Swap the whole folder at once, so readers never see a half-converted dataset.
-    shutil.rmtree(dest, ignore_errors=True)
-    tmp.rename(dest)
+def convert(csv_dir: str, dest: str) -> None:
+    s3 = storage.is_s3(csv_dir) or storage.is_s3(dest)
+    with storage.connect(s3=s3) as con:
+        old = storage.glob(con, f"{dest}/**/*.parquet")
+        sql = SELECT_POSTS.format(author=AUTHOR, posts_csv=f"{csv_dir}/all_musk_posts.csv",
+                                  quotes_csv=f"{csv_dir}/musk_quote_tweets.csv")
+        con.execute(f"""
+            COPY ({sql}) TO '{dest}' (FORMAT parquet, PARTITION_BY (source, year), COMPRESSION zstd,
+                                      FILENAME_PATTERN 'posts_{{uuid}}', OVERWRITE_OR_IGNORE)
+        """)
+    # Only now drop the previous files. In between readers see both copies, which is harmless:
+    # the elon_posts view keeps one row per post.
+    storage.delete(old)
 
 
-def summarize(dest: Path) -> None:
-    with duckdb.connect() as con:
+def summarize(dest: str) -> None:
+    with storage.connect(s3=storage.is_s3(dest)) as con:
         con.sql(f"""
             SELECT source, author, count(*) AS posts, min(created_at) AS first, max(created_at) AS last,
                    count(*) FILTER (WHERE is_reply) AS replies, count(*) FILTER (WHERE quoted_text IS NOT NULL) AS with_quoted_text
@@ -88,8 +89,8 @@ def summarize(dest: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--csv-dir", type=Path, default=DEFAULT_CSV_DIR)
-    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DIR)
+    parser.add_argument("--csv-dir", default=DEFAULT_CSV_DIR, help="folder with the CSVs, local or s3://")
+    parser.add_argument("--data-dir", default=DEFAULT_DIR)
     args = parser.parse_args()
 
     convert(args.csv_dir, args.data_dir)

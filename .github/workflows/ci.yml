@@ -1,0 +1,57 @@
+# Checks every pull request and every push to main. Nothing here touches AWS.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - name: Install the project from the lock file
+        run: uv sync --frozen
+      - name: Lint
+        run: uvx ruff@0.14.0 check src airflow/dags
+      - name: Every module imports
+        run: |
+          uv run python -c "
+          import importlib, pkgutil, crypto_tracker
+          for m in pkgutil.walk_packages(crypto_tracker.__path__, 'crypto_tracker.'):
+              if not m.name.endswith('__main__'):
+                  importlib.import_module(m.name)
+          "
+
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image (not pushed)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  terraform:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+      - name: Formatting
+        run: terraform fmt -check -recursive infra/terraform
+      - name: Validate both stacks
+        run: |
+          for stack in ecr platform; do
+            terraform -chdir=infra/terraform/$stack init -backend=false -input=false
+            terraform -chdir=infra/terraform/$stack validate
+          done

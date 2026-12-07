@@ -247,7 +247,7 @@ class CandleBuilder:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--name", default=f"consumer-{os.getpid()}")
-    parser.add_argument("--bootstrap", default="localhost:9092")
+    parser.add_argument("--bootstrap", default=os.environ.get("KAFKA_BOOTSTRAP", "localhost:9092"))
     parser.add_argument("--group", default="candle-builder")
     parser.add_argument("--in-topic", default="trades")
     parser.add_argument("--out-topic", default="candles.1m")

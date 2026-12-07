@@ -1,0 +1,69 @@
+# Ships the code: on every push to main that changes it, build the image, push it to ECR as
+# :<commit> and :latest, and roll the ECS services onto it. Airflow's one-off tasks use :latest,
+# so they pick up the new code on their next run. Infrastructure (Terraform) is applied by hand.
+#
+# Repository settings > Secrets and variables > Actions > Variables:
+#   AWS_REGION            e.g. us-east-1
+#   AWS_DEPLOY_ROLE_ARN   the ecr stack's github_deploy_role_arn output
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths: [src/**, pyproject.toml, uv.lock, Dockerfile, .github/workflows/deploy.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # lets the job ask GitHub for an OIDC token, which AWS trades for the deploy role
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  ECR_REPOSITORY: crypto-tracker
+  ECS_CLUSTER: crypto
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Roll the services onto the new image
+        run: |
+          # The task definitions point at :latest; a new deployment pulls it again.
+          services=$(aws ecs list-services --cluster "$ECS_CLUSTER" --query 'serviceArns[]' --output text 2>/dev/null || true)
+          if [ -z "$services" ]; then
+            echo "No services in cluster $ECS_CLUSTER yet (platform stack not applied): image pushed only."
+            exit 0
+          fi
+          for arn in $services; do
+            echo "Deploying ${arn##*/}"
+            aws ecs update-service --cluster "$ECS_CLUSTER" --service "$arn" --force-new-deployment --query 'service.serviceName' --output text
+          done
+          aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services $services
+          echo "All services are running the new image."

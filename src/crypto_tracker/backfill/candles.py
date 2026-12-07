@@ -8,10 +8,11 @@ Sources, oldest to newest:
   1. monthly zip files on data.binance.vision, for every finished month that has one,
   2. daily zip files for the days after the last monthly file,
   3. the REST API for the rest, up to the last finished minute.
-Files already on disk are skipped, so re-running only fetches what's new. When a more complete
+Files already in the lake are skipped, so re-running only fetches what's new. When a more complete
 source becomes available (a monthly file replacing daily ones, a daily file replacing a REST
 download) the files it replaces are deleted.
 
+The lake is `data/` locally, or S3 when $LAKE_ROOT says so (see crypto_tracker.storage).
 Layout, hive-partitioned so DuckDB turns the folder names into columns:
     data/candles/symbol=BTCUSDT/year=2024/month=03/2024-03.parquet          monthly file
     data/candles/symbol=BTCUSDT/year=2026/month=12/2026-12-01.parquet       daily file
@@ -37,8 +38,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-import duckdb
-
+from crypto_tracker import storage
 from crypto_tracker.ingestion.binance_stream import top_symbols
 
 FILES_URL = "https://data.binance.vision/"
@@ -46,7 +46,7 @@ LIST_URL = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"
 S3_NS = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
 KLINES_URL = "https://api.binance.com/api/v3/klines"
 DEFAULT_TOP = 10
-DEFAULT_DIR = Path("data/candles")
+DEFAULT_DIR = storage.lake_path("candles")
 
 # Column order of Binance kline CSVs and REST responses.
 COLUMNS = [
@@ -63,7 +63,7 @@ class Task:
     symbol: str
     kind: str  # "monthly", "daily" or "rest"
     label: str  # e.g. "2024-03", "2026-12-01", or "2026-12-01..now"
-    dest: Path | None = None  # target file for zip downloads
+    dest: str | None = None  # target file for zip downloads
     key: str | None = None  # S3 key of the zip file
     start: datetime | None = None  # first minute to fetch, for REST
 
@@ -96,18 +96,16 @@ def list_keys(prefix: str) -> list[str]:
         marker = batch[-1]
 
 
-def month_dir(root: Path, symbol: str, year: int, month: int) -> Path:
-    return root / f"symbol={symbol}" / f"year={year}" / f"month={month:02d}"
+def month_dir(root: str, symbol: str, year: int, month: int) -> str:
+    return f"{root}/symbol={symbol}/year={year}/month={month:02d}"
 
 
-def write_parquet(csv_path: Path, dest: Path) -> int:
+def write_parquet(csv_path: Path, dest: str) -> int:
     """Convert a Binance kline CSV to Parquet with clean types. Returns the number of rows."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".tmp")
     columns = ", ".join(f"'{c}': 'VARCHAR'" for c in COLUMNS)
-    with duckdb.connect() as con:
-        con.execute(f"""
-            COPY (
+    with storage.connect() as con:
+        # Written all at once: a crash never leaves a half-written file behind.
+        return storage.copy_to(con, f"""
                 SELECT
                     {TO_MS.format(c="open_time")} AS open_time,
                     {TO_MS.format(c="close_time")} AS close_time,
@@ -124,17 +122,15 @@ def write_parquet(csv_path: Path, dest: Path) -> int:
                 FROM read_csv('{csv_path}', header = false, columns = {{{columns}}})
                 WHERE TRY_CAST(open_time AS BIGINT) IS NOT NULL  -- skip a header row, if any
                 ORDER BY open_time
-            ) TO '{tmp}' (FORMAT parquet, COMPRESSION zstd)
-        """)
-        rows = con.execute(f"SELECT count(*) FROM read_parquet('{tmp}')").fetchone()[0]
-    tmp.replace(dest)  # atomic: a crash never leaves a half-written file behind
-    return rows
+        """, dest)
 
 
 # --- planning --------------------------------------------------------------------------------
 
-def plan(symbol: str, root: Path, since: date | None) -> list[Task]:
+def plan(symbol: str, root: str, since: date | None) -> list[Task]:
     """Work out which files a symbol still needs, from its first available month up to now."""
+    with storage.connect() as con:
+        existing = set(storage.glob(con, f"{root}/symbol={symbol}/**/*.parquet"))
     tasks: list[Task] = []
     covered_until: date | None = None  # first day not covered by monthly/daily files
 
@@ -144,8 +140,8 @@ def plan(symbol: str, root: Path, since: date | None) -> list[Task]:
         covered_until = (date(y, m, 28) + timedelta(days=4)).replace(day=1)
         if since and date(y, m, 1) < since.replace(day=1):
             continue
-        dest = month_dir(root, symbol, y, m) / f"{y}-{m:02d}.parquet"
-        if not dest.exists():
+        dest = f"{month_dir(root, symbol, y, m)}/{y}-{m:02d}.parquet"
+        if dest not in existing:
             tasks.append(Task(symbol, "monthly", f"{y}-{m:02d}", dest=dest, key=key))
 
     # Daily files only for the months after the last monthly file (or all, for a brand-new coin).
@@ -163,8 +159,8 @@ def plan(symbol: str, root: Path, since: date | None) -> list[Task]:
             covered_until = day + timedelta(days=1)
             if since and day < since:
                 continue
-            dest = month_dir(root, symbol, day.year, day.month) / f"{day}.parquet"
-            if not dest.exists():
+            dest = f"{month_dir(root, symbol, day.year, day.month)}/{day}.parquet"
+            if dest not in existing:
                 tasks.append(Task(symbol, "daily", str(day), dest=dest, key=key))
 
     # Everything after the last daily file comes from the REST API (always re-fetched: it grows).
@@ -191,7 +187,7 @@ def run_zip(task: Task) -> int:
         return write_parquet(Path(tmp) / name, task.dest)
 
 
-def run_rest(task: Task, root: Path) -> int:
+def run_rest(task: Task, root: str) -> int:
     """Fetch finished candles from task.start until now via REST, one Parquet file per UTC day."""
     now_ms = int(time.time() * 1000)
     start_ms = int(task.start.timestamp() * 1000)
@@ -212,36 +208,40 @@ def run_rest(task: Task, root: Path) -> int:
             csv_path = Path(tmp) / f"{day}.csv"
             with open(csv_path, "w", newline="") as f:
                 csv.writer(f).writerows(day_rows)
-            write_parquet(csv_path, month_dir(root, task.symbol, day.year, day.month) / f"{day}.rest.parquet")
+            write_parquet(csv_path, f"{month_dir(root, task.symbol, day.year, day.month)}/{day}.rest.parquet")
     return len(rows)
 
 
-def run_task(task: Task, root: Path) -> int:
+def run_task(task: Task, root: str) -> int:
     return run_rest(task, root) if task.kind == "rest" else run_zip(task)
 
 
-def clean_up(root: Path, symbol: str) -> int:
+def clean_up(root: str, symbol: str) -> int:
     """Delete files that a more complete source now covers. Returns how many were removed."""
-    removed = 0
-    for mdir in (root / f"symbol={symbol}").glob("year=*/month=*"):
-        files = list(mdir.glob("*.parquet"))
-        has_monthly = any(re.fullmatch(r"\d{4}-\d{2}\.parquet", f.name) for f in files)
-        daily_days = {f.name.removesuffix(".parquet") for f in files if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.parquet", f.name)}
-        for f in files:
-            is_monthly = re.fullmatch(r"\d{4}-\d{2}\.parquet", f.name)
-            is_rest = f.name.endswith(".rest.parquet")
-            if (has_monthly and not is_monthly) or (is_rest and f.name.removesuffix(".rest.parquet") in daily_days):
-                f.unlink()
-                removed += 1
-    return removed
+    with storage.connect() as con:
+        by_month: dict[str, list[str]] = {}
+        for f in storage.glob(con, f"{root}/symbol={symbol}/year=*/month=*/*.parquet"):
+            folder, name = f.rsplit("/", 1)
+            by_month.setdefault(folder, []).append(name)
+    superseded = []
+    for folder, names in by_month.items():
+        has_monthly = any(re.fullmatch(r"\d{4}-\d{2}\.parquet", n) for n in names)
+        daily_days = {n.removesuffix(".parquet") for n in names if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.parquet", n)}
+        for n in names:
+            is_monthly = re.fullmatch(r"\d{4}-\d{2}\.parquet", n)
+            is_rest = n.endswith(".rest.parquet")
+            if (has_monthly and not is_monthly) or (is_rest and n.removesuffix(".rest.parquet") in daily_days):
+                superseded.append(f"{folder}/{n}")
+    storage.delete(superseded)
+    return len(superseded)
 
 
-def summarize(root: Path) -> None:
-    if not any(root.glob("**/*.parquet")):
-        print("No candles on disk yet.")
-        return
-    pattern = str(root / "**" / "*.parquet")
-    with duckdb.connect() as con:
+def summarize(root: str) -> None:
+    pattern = f"{root}/**/*.parquet"
+    with storage.connect() as con:
+        if not storage.glob(con, pattern):
+            print("No candles in the lake yet.")
+            return
         rows = con.execute(f"""
             SELECT symbol, count(*) AS candles, min(ts) AS first, max(ts) AS last
             FROM read_parquet('{pattern}', hive_partitioning = true)
@@ -257,7 +257,7 @@ def main() -> None:
     parser.add_argument("symbols", nargs="*", help="symbols to backfill (default: the current top coins)")
     parser.add_argument("--top", type=int, default=DEFAULT_TOP, help="how many top coins when no symbols are given")
     parser.add_argument("--since", help="start month (YYYY-MM) or day (YYYY-MM-DD); default: full history")
-    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DIR)
+    parser.add_argument("--data-dir", default=DEFAULT_DIR)
     parser.add_argument("--workers", type=int, default=8, help="parallel downloads")
     args = parser.parse_args()
 
