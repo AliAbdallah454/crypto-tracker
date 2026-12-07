@@ -1,5 +1,5 @@
-# Stack 2 of 2: everything that runs. Apply after the ecr stack, once an image has been pushed
-# (the services start from it).
+# Everything that runs. Applied by the Deploy workflow after the ecr stack and the image build,
+# with image_tag set to the image it just pushed (the services start from it).
 #
 #   Kafka        one EC2 instance, KRaft single node, data on its own EBS volume   (kafka.tf)
 #   ECS          a Fargate cluster: one service per long-running process            (ecs.tf)
@@ -19,6 +19,12 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.0"
     }
+  }
+  # The bucket comes from the bootstrap stack: terraform init -backend-config=bucket=<state_bucket>
+  backend "s3" {
+    key          = "platform.tfstate"
+    region       = "us-east-1"
+    use_lockfile = true
   }
 }
 

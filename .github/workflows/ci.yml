@@ -47,11 +47,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3 # same as deploy.yml
       - name: Formatting
         run: terraform fmt -check -recursive infra/terraform
-      - name: Validate both stacks
+      - name: Validate the stacks
         run: |
-          for stack in ecr platform; do
+          for stack in bootstrap ecr platform; do
             terraform -chdir=infra/terraform/$stack init -backend=false -input=false
             terraform -chdir=infra/terraform/$stack validate
           done

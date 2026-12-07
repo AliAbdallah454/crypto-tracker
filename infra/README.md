@@ -27,56 +27,78 @@ AWS tasks for what runs once or once a day.
 - **The lake** is one S3 bucket with the same layout as `data/` locally; the code picks it from
   `$LAKE_ROOT` (`src/crypto_tracker/storage.py`).
 
-## Two Terraform stacks
+## Three Terraform stacks
 
-| Stack | What | Why separate |
+| Stack | What | Applied by |
 |---|---|---|
-| `terraform/ecr` | ECR repository; IAM role GitHub Actions assumes (OIDC, no keys) to push images and roll the services | Must exist before an image can be pushed, and the image must exist before the services can start |
-| `terraform/platform` | S3 lake, Kafka on EC2, ECS cluster/services/batch task definition, IAM, logs, Airflow's role | Everything that runs |
+| `terraform/bootstrap` | S3 bucket for the other stacks' state; the two roles GitHub Actions signs in as (OIDC, no keys): **plan** (read-only; pull requests and main) and **apply** (the `production` environment only) | **You, by hand**, once and whenever those roles change |
+| `terraform/ecr` | ECR repository (immutable tags) | The Deploy workflow |
+| `terraform/platform` | S3 lake, Kafka on EC2, ECS cluster/services/batch task definition, IAM, logs, Airflow's role | The Deploy workflow |
 
-State is local (`terraform.tfstate` in each folder, git-ignored). Next step when more than one
-person or CI applies: an S3 backend (`backend "s3" { use_lockfile = true }`).
+GitHub can't create the role it signs in with, and must not be able to change its own
+permissions, so the roles live in the one stack it can't apply. The apply role can do anything
+except IAM (`PowerUserAccess`), plus IAM on roles named `crypto-*`, never on the GitHub roles.
+
+## How a change ships (`.github/workflows/deploy.yml`)
+
+```
+pull request ─▶ CI (lint, image build, terraform validate)
+             └▶ Deploy: plan ecr + platform with the plan role → plans on the run's summary page
+merge to main ─▶ Deploy: plan, then in the "production" environment:
+                   apply ecr → build + push the image (skipped if this code's image exists)
+                   → apply platform with image_tag=<that image> → check every service runs it
+```
+
+The image tag is a hash of the files that go into the image (`.github/scripts/image-tag.sh`),
+not the commit: a merge that only changes Terraform or docs keeps the running image, and
+reverting a commit brings its image back without a build. To roll back, revert and merge.
 
 ## First deployment
 
 ```bash
-# 1. ECR and the deploy role
-cd infra/terraform/ecr
-cp terraform.tfvars.example terraform.tfvars        # set github_repository
+# 1. Bootstrap (by hand): state bucket and GitHub's roles
+cd infra/terraform/bootstrap
+cp terraform.tfvars.example terraform.tfvars        # github_repository = owner/name
 terraform init && terraform apply
+terraform output -raw github_variables_command | sh  # sets the repo's AWS_* / TF_STATE_BUCKET variables
 
-# 2. GitHub: Settings > Secrets and variables > Actions > Variables
-#      AWS_REGION = us-east-1
-#      AWS_DEPLOY_ROLE_ARN = $(terraform output -raw github_deploy_role_arn)
-#    then push to main (or run the Deploy workflow by hand): it builds and pushes the image.
-#    Without GitHub, push it from the laptop:
-REPO=$(terraform output -raw repository_url)
-aws ecr get-login-password | docker login --username AWS --password-stdin ${REPO%%/*}
-docker build --platform linux/amd64 -t $REPO:latest ../../.. && docker push $REPO:latest
+# 2. Only if the ecr stack was ever applied from this laptop (a terraform.tfstate in ecr/):
+#    move its state into the bucket, so the workflow takes over what already exists.
+cd ../ecr
+terraform init -migrate-state -backend-config=bucket=$(terraform -chdir=../bootstrap output -raw state_bucket)
+rm terraform.tfstate terraform.tfstate.backup
 
-# 3. Everything else
-cd ../platform
-terraform init && terraform apply
+# 3. GitHub: Settings > Environments > New environment "production"
+#    (optional, recommended) Required reviewers: you, so every apply waits for your approval
+#    Deployment branches: main only
+#    Settings > Rules: protect main (pull request + passing checks)
 
-# 4. Airflow on the laptop (airflow/README.md): profile, aws.env, docker compose up
+# 4. Merge to main (or run the Deploy workflow by hand): it creates the rest
 ```
 
-After that, a push to main that changes the code redeploys the services (`.github/workflows/deploy.yml`).
+Then Airflow on the laptop (`airflow/README.md`).
+
+To look at a stack from the laptop (state is in S3; the bucket name is bootstrap's `state_bucket`):
+```bash
+terraform -chdir=infra/terraform/platform init -backend-config=bucket=crypto-tfstate-<account>-us-east-1
+terraform -chdir=infra/terraform/platform output
+```
+Plan from the laptop with `-var image_tag=$(.github/scripts/image-tag.sh)`; leave applies to the
+workflow, so what runs is always what's on main.
 
 ## Day to day
 
 ```bash
-cd infra/terraform/platform
 aws logs tail /ecs/crypto --follow --log-stream-name-prefix producer      # a service's logs
 aws ecs update-service --cluster crypto --service trade-writer --desired-count 2   # one more group member
 
 # Kafka from the laptop: forward localhost:9094 through SSM (needs the Session Manager plugin)
-$(terraform output -raw kafka_tunnel_command)
+$(terraform -chdir=infra/terraform/platform output -raw kafka_tunnel_command)
 docker run --rm --network host apache/kafka:4.0.0 /opt/kafka/bin/kafka-consumer-groups.sh \
   --bootstrap-server localhost:9094 --describe --all-groups
 
 # Query the lake from the laptop
-LAKE_ROOT=s3://$(terraform output -raw lake_bucket) uv run python -c "
+LAKE_ROOT=s3://$(terraform -chdir=infra/terraform/platform output -raw lake_bucket) uv run python -c "
 from crypto_tracker import storage
 con = storage.connect()
 print(con.sql(\"FROM read_parquet('$LAKE_ROOT/trades/**/*.parquet', hive_partitioning = true) SELECT date, count(*) GROUP BY date ORDER BY date\"))"
@@ -95,9 +117,10 @@ print(con.sql(\"FROM read_parquet('$LAKE_ROOT/trades/**/*.parquet', hive_partiti
 To pause it without deleting anything:
 ```bash
 for s in producer candle-builder candle-writer trade-writer; do aws ecs update-service --cluster crypto --service $s --desired-count 0; done
-aws ec2 stop-instances --instance-ids $(terraform output -raw kafka_instance_id)
+aws ec2 stop-instances --instance-ids $(terraform -chdir=infra/terraform/platform output -raw kafka_instance_id)
 ```
-(only the EBS volumes and S3 are billed while stopped). `terraform destroy` removes it all; the
+(only the EBS volumes and S3 are billed while stopped; the next deploy starts the services again).
+`terraform destroy` (from the laptop) removes it all; the
 lake bucket is kept unless `lake_force_destroy = true`.
 
 ## Decisions
@@ -112,8 +135,7 @@ lake bucket is kept unless `lake_force_destroy = true`.
   the tasks' security group. No SSH either: the instance is reached through SSM.
 - **Fargate Spot for the services.** About 70% cheaper. AWS may reclaim a task with two
   minutes' notice; it gets SIGTERM, flushes its batch and commits, and ECS starts a new one.
-- **`:latest` plus a commit tag.** The task definitions use `:latest`, so a deploy is only "push
-  and force a new deployment", with no Terraform run. Each image is also tagged with its commit;
-  set `image_tag` to a commit to pin or roll back.
+- **Terraform applies the image.** Each deploy sets `image_tag`, so the task definitions always
+  name the exact image they run, and the state in S3 records which one.
 - **Airflow assumes a narrow role** that may only run tasks from the batch task definition, read
   their logs and upload to `raw/`, rather than using admin credentials.

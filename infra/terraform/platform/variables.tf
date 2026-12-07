@@ -16,8 +16,7 @@ variable "ecr_repository_name" {
 
 variable "image_tag" {
   type        = string
-  default     = "latest"
-  description = "CI pushes :latest and :<commit>; pin a commit here to roll back"
+  description = "The image to run; the Deploy workflow passes the tag it just pushed (.github/scripts/image-tag.sh)"
 }
 
 variable "kafka_instance_type" {

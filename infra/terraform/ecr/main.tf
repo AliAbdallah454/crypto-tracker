@@ -1,5 +1,5 @@
-# Stack 1 of 2: where the project's image lives, and the identity GitHub Actions uses to push it
-# and roll the ECS services onto it. Apply this first: the platform stack reads the repository.
+# Where the project's image lives. Applied by the Deploy workflow before it builds the image;
+# the platform stack reads the repository.
 
 terraform {
   required_version = ">= 1.10"
@@ -8,6 +8,12 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.0"
     }
+  }
+  # The bucket comes from the bootstrap stack: terraform init -backend-config=bucket=<state_bucket>
+  backend "s3" {
+    key          = "ecr.tfstate"
+    region       = "us-east-1"
+    use_lockfile = true
   }
 }
 
@@ -18,12 +24,10 @@ provider "aws" {
   }
 }
 
-data "aws_caller_identity" "current" {}
-
 resource "aws_ecr_repository" "app" {
   name                 = var.repository_name
-  image_tag_mutability = "MUTABLE" # :latest moves to every new build; each build is also tagged with its commit
-  force_delete         = true      # images are rebuilt from git, so destroying the stack may delete them
+  image_tag_mutability = "IMMUTABLE" # a tag is a hash of the code that built it, so it never moves
+  force_delete         = true        # images are rebuilt from git, so destroying the stack may delete them
 
   image_scanning_configuration {
     scan_on_push = true
@@ -36,7 +40,7 @@ resource "aws_ecr_lifecycle_policy" "app" {
     rules = [
       {
         rulePriority = 1
-        description  = "Untagged layers left behind by re-tagging :latest"
+        description  = "Untagged layers left behind by interrupted pushes"
         selection    = { tagStatus = "untagged", countType = "sinceImagePushed", countUnit = "days", countNumber = 1 }
         action       = { type = "expire" }
       },
@@ -45,77 +49,6 @@ resource "aws_ecr_lifecycle_policy" "app" {
         description  = "Keep the last 10 builds (enough to roll back), so storage stays near free"
         selection    = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 10 }
         action       = { type = "expire" }
-      },
-    ]
-  })
-}
-
-# --- GitHub Actions --------------------------------------------------------------------------
-# GitHub proves who it is with a short-lived OIDC token, so no AWS keys are stored in the repo.
-
-resource "aws_iam_openid_connect_provider" "github" {
-  count          = var.create_github_oidc_provider ? 1 : 0
-  url            = "https://token.actions.githubusercontent.com"
-  client_id_list = ["sts.amazonaws.com"]
-}
-
-data "aws_iam_openid_connect_provider" "github" {
-  count = var.create_github_oidc_provider ? 0 : 1
-  url   = "https://token.actions.githubusercontent.com"
-}
-
-locals {
-  github_oidc_arn = var.create_github_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn : data.aws_iam_openid_connect_provider.github[0].arn
-}
-
-resource "aws_iam_role" "github_deploy" {
-  name = "${var.project}-github-deploy"
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Federated = local.github_oidc_arn }
-      Action    = "sts:AssumeRoleWithWebIdentity"
-      Condition = {
-        StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
-        # Only workflows running on the main branch of this repository.
-        StringLike = { "token.actions.githubusercontent.com:sub" = "repo:${var.github_repository}:ref:refs/heads/main" }
-      }
-    }]
-  })
-}
-
-resource "aws_iam_role_policy" "github_deploy" {
-  role = aws_iam_role.github_deploy.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid      = "EcrLogin"
-        Effect   = "Allow"
-        Action   = "ecr:GetAuthorizationToken"
-        Resource = "*"
-      },
-      {
-        Sid    = "PushImage"
-        Effect = "Allow"
-        Action = [
-          "ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
-          "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage",
-        ]
-        Resource = aws_ecr_repository.app.arn
-      },
-      {
-        Sid      = "RollServices"
-        Effect   = "Allow"
-        Action   = ["ecs:DescribeServices", "ecs:UpdateService"]
-        Resource = "arn:aws:ecs:${var.region}:${data.aws_caller_identity.current.account_id}:service/${var.ecs_cluster_name}/*"
-      },
-      {
-        Sid      = "ListServices"
-        Effect   = "Allow"
-        Action   = "ecs:ListServices"
-        Resource = "*"
       },
     ]
   })

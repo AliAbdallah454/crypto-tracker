@@ -28,6 +28,12 @@ Airflow.
 Start Airflow only after the AWS side exists (see `infra/README.md`): the two backfills run as
 soon as Airflow sees them, and run only that once.
 
+The values below come from the platform stack's outputs. Its state is in S3, so connect to it once:
+```bash
+terraform -chdir=infra/terraform/platform init \
+  -backend-config=bucket=$(terraform -chdir=infra/terraform/bootstrap output -raw state_bucket)
+```
+
 1. A profile for the role Terraform made for Airflow, in `~/.aws/config`:
    ```ini
    [profile crypto-airflow]

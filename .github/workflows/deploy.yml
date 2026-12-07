@@ -1,69 +1,166 @@
-# Ships the code: on every push to main that changes it, build the image, push it to ECR as
-# :<commit> and :latest, and roll the ECS services onto it. Airflow's one-off tasks use :latest,
-# so they pick up the new code on their next run. Infrastructure (Terraform) is applied by hand.
+# Ships everything except the bootstrap stack (infra/terraform/bootstrap, applied by hand).
 #
-# Repository settings > Secrets and variables > Actions > Variables:
-#   AWS_REGION            e.g. us-east-1
-#   AWS_DEPLOY_ROLE_ARN   the ecr stack's github_deploy_role_arn output
+#   pull request   plan the ecr and platform stacks with a read-only role; the plans are on the
+#                  run's summary page
+#   push to main   plan again, then, in the "production" environment (approve it there if the
+#                  environment has required reviewers):
+#                    1. apply the ecr stack
+#                    2. build and push the image, unless an image of this exact code exists
+#                    3. apply the platform stack with that image; the services roll onto it
+#
+# Repository variables (bootstrap's github_variables_command output sets them):
+#   AWS_REGION, TF_STATE_BUCKET, AWS_PLAN_ROLE_ARN, AWS_APPLY_ROLE_ARN
 name: Deploy
 
 on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - pyproject.toml
+      - uv.lock
+      - src/**
+      - infra/terraform/ecr/**
+      - infra/terraform/platform/**
+      - .github/workflows/deploy.yml
+      - .github/scripts/**
   push:
     branches: [main]
-    paths: [src/**, pyproject.toml, uv.lock, Dockerfile, .github/workflows/deploy.yml]
+    paths: # same as above
+      - Dockerfile
+      - .dockerignore
+      - pyproject.toml
+      - uv.lock
+      - src/**
+      - infra/terraform/ecr/**
+      - infra/terraform/platform/**
+      - .github/workflows/deploy.yml
+      - .github/scripts/**
   workflow_dispatch:
 
 permissions:
   contents: read
-  id-token: write # lets the job ask GitHub for an OIDC token, which AWS trades for the deploy role
+  id-token: write # lets a job ask GitHub for an OIDC token, which AWS trades for a role
 
 concurrency:
-  group: deploy
-  cancel-in-progress: false
+  # One deploy at a time; a newer push to a pull request cancels its older plan.
+  group: deploy-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  TF_VERSION: 1.17.3
+  TF_IN_AUTOMATION: "1"
   ECR_REPOSITORY: crypto-tracker
   ECS_CLUSTER: crypto
 
 jobs:
-  deploy:
+  plan:
+    # Pull requests from forks get no OIDC token, so they can't plan.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Plan
+        run: |
+          tag=$(.github/scripts/image-tag.sh)
+          for stack in ecr platform; do
+            vars=""; [ "$stack" = platform ] && vars="-var image_tag=$tag"
+            terraform -chdir=infra/terraform/$stack init -input=false -backend-config=bucket=${{ vars.TF_STATE_BUCKET }}
+            # -lock=false: the plan role can only read the state, and a plan changes nothing.
+            terraform -chdir=infra/terraform/$stack plan -input=false -lock=false -no-color $vars | tee plan.txt
+            {
+              echo "### $stack: $(grep -E '^(Plan:|No changes)' plan.txt || echo 'see the log')"
+              echo '<details><summary>Full plan</summary>'; echo; echo '```'; cat plan.txt; echo '```'; echo '</details>'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  apply:
+    if: github.event_name != 'pull_request'
+    needs: plan
+    runs-on: ubuntu-24.04
+    environment: production # the apply role trusts only this environment
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_APPLY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 7200
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Apply the ecr stack
+        run: |
+          terraform -chdir=infra/terraform/ecr init -input=false -backend-config=bucket=${{ vars.TF_STATE_BUCKET }}
+          terraform -chdir=infra/terraform/ecr apply -input=false -auto-approve
+
+      - id: image
+        name: Is this code's image already built?
+        run: |
+          tag=$(.github/scripts/image-tag.sh)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$tag" >/dev/null 2>&1; then
+            echo "Image $tag exists: no build."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - id: ecr
+        if: steps.image.outputs.exists == 'false'
         uses: aws-actions/amazon-ecr-login@v2
 
-      - uses: docker/setup-buildx-action@v3
+      - if: steps.image.outputs.exists == 'false'
+        uses: docker/setup-buildx-action@v3
 
-      - name: Build and push
+      - name: Build and push the image
+        if: steps.image.outputs.exists == 'false'
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64
           push: true
-          tags: |
-            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
-            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:latest
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ steps.image.outputs.tag }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Roll the services onto the new image
+      - name: Apply the platform stack
         run: |
-          # The task definitions point at :latest; a new deployment pulls it again.
-          services=$(aws ecs list-services --cluster "$ECS_CLUSTER" --query 'serviceArns[]' --output text 2>/dev/null || true)
-          if [ -z "$services" ]; then
-            echo "No services in cluster $ECS_CLUSTER yet (platform stack not applied): image pushed only."
-            exit 0
-          fi
-          for arn in $services; do
-            echo "Deploying ${arn##*/}"
-            aws ecs update-service --cluster "$ECS_CLUSTER" --service "$arn" --force-new-deployment --query 'service.serviceName' --output text
-          done
+          terraform -chdir=infra/terraform/platform init -input=false -backend-config=bucket=${{ vars.TF_STATE_BUCKET }}
+          terraform -chdir=infra/terraform/platform apply -input=false -auto-approve -var image_tag=${{ steps.image.outputs.tag }}
+
+      - name: Check the services run the new image
+        run: |
+          # A new image means new task definitions, which ECS rolls out after the apply returns.
+          # If the new tasks keep failing, the circuit breaker rolls the service back to the old
+          # task definition, so check which image each service ended up on.
+          tag=${{ steps.image.outputs.tag }}
+          services=$(aws ecs list-services --cluster "$ECS_CLUSTER" --query 'serviceArns[]' --output text)
           aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services $services
-          echo "All services are running the new image."
+          failed=0
+          for arn in $services; do
+            definition=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$arn" --query 'services[0].taskDefinition' --output text)
+            image=$(aws ecs describe-task-definition --task-definition "$definition" --query 'taskDefinition.containerDefinitions[0].image' --output text)
+            case "$image" in
+              *:"$tag") echo "${arn##*/}: $tag" ;;
+              *) echo "::error::${arn##*/} was rolled back and runs $image"; failed=1 ;;
+            esac
+          done
+          echo "Image $tag (commit ${{ github.sha }})" >> "$GITHUB_STEP_SUMMARY"
+          exit $failed
